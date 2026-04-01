@@ -1,0 +1,17 @@
+[package]
+name = "lazytest"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85.0"
+authors = ["Philip Tofte Nielsen"]
+license = "GPLv3"
+keywords = ["tui", "tests"]
+description = "Terminal user interface test explorer"
+
+[dependencies]
+anyhow = "1"
+crossterm = "0.29"
+ratatui = "0.30.0"
+shellexpand = "3.1.1"
+tempfile = "3.20.0"
+thiserror = "2"

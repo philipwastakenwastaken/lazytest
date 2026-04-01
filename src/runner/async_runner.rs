@@ -1,0 +1,111 @@
+//! Background test runner that streams [`TestEvent`]s over an `mpsc` channel.
+//!
+//! Spawns `dotnet test` in a background thread and sends parsed events
+//! to the TUI event loop via a channel.
+
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
+
+use crate::domain::TestEvent;
+use crate::runner::output_parser;
+
+/// A handle to a running test process and its event stream.
+pub struct TestRunHandle {
+    /// The background thread running the test process.
+    pub join_handle: JoinHandle<()>,
+    /// Receiver for [`TestEvent`]s from the running tests.
+    pub receiver: mpsc::Receiver<TestEvent>,
+}
+
+/// Start a `dotnet test` run in a background thread.
+///
+/// Returns a [`TestRunHandle`] with a channel receiver for events and a
+/// join handle for the spawned thread.
+///
+/// # Arguments
+///
+/// * `project_dir` — path to the directory containing the test project.
+/// * `filter` — optional `--filter` argument for `dotnet test`.
+pub fn run_tests_async(
+    project_dir: std::path::PathBuf,
+    filter: Option<String>,
+) -> std::io::Result<TestRunHandle> {
+    let (tx, rx) = mpsc::channel();
+
+    let handle = thread::spawn(move || {
+        let result = run_and_stream(&project_dir, filter.as_deref(), &tx);
+        if let Err(e) = result {
+            let _ = tx.send(TestEvent::OutputLine(format!("Error: {e}")));
+        }
+        let _ = tx.send(TestEvent::Finished);
+    });
+
+    Ok(TestRunHandle {
+        join_handle: handle,
+        receiver: rx,
+    })
+}
+
+/// Internal: spawn dotnet test and stream output over the channel.
+fn run_and_stream(
+    project_dir: &std::path::Path,
+    filter: Option<&str>,
+    tx: &mpsc::Sender<TestEvent>,
+) -> std::io::Result<()> {
+    let mut cmd = Command::new("dotnet");
+    cmd.arg("test")
+        .current_dir(project_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if let Some(f) = filter {
+        cmd.arg("--filter").arg(f);
+    }
+
+    let mut child = cmd.spawn()?;
+
+    // Read stdout in a separate thread
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let tx_stdout = tx.clone();
+    let stdout_thread = stdout.map(|s| {
+        thread::spawn(move || {
+            let reader = BufReader::new(s);
+            for line in reader.lines() {
+                if let Ok(line) = line {
+                    // Try to parse structured result
+                    if let Some(event) = output_parser::parse_line(&line) {
+                        let _ = tx_stdout.send(event);
+                    }
+                    let _ = tx_stdout.send(TestEvent::OutputLine(line));
+                }
+            }
+        })
+    });
+
+    let tx_stderr = tx.clone();
+    let stderr_thread = stderr.map(|s| {
+        thread::spawn(move || {
+            let reader = BufReader::new(s);
+            for line in reader.lines() {
+                if let Ok(line) = line {
+                    let _ = tx_stderr.send(TestEvent::OutputLine(line));
+                }
+            }
+        })
+    });
+
+    // Wait for both reader threads
+    if let Some(h) = stdout_thread {
+        let _ = h.join();
+    }
+    if let Some(h) = stderr_thread {
+        let _ = h.join();
+    }
+
+    child.wait()?;
+    Ok(())
+}

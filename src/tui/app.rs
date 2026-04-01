@@ -1,0 +1,446 @@
+//! Application state machine.
+//!
+//! The [`App`] struct holds all mutable state for the TUI: the test tree,
+//! which nodes are expanded, the cursor position, output buffer, and the
+//! currently running test process (if any).
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+
+use crate::domain::test_node::FlatNode;
+use crate::domain::{TestEvent, TestNode, TestStatus};
+use crate::runner::async_runner;
+use crate::tui::keys::Action;
+
+/// The main application state.
+pub struct App {
+    /// The test namespace tree with statuses.
+    pub tree: TestNode,
+    /// FQNs of currently expanded namespace nodes.
+    pub expanded: HashSet<String>,
+    /// Index into the flattened visible node list.
+    pub cursor: usize,
+    /// Cached flattened visible nodes (rebuilt on expand/collapse).
+    pub visible: Vec<FlatNode>,
+    /// Lines of test output shown in the right panel.
+    pub output_lines: Vec<String>,
+    /// Scroll offset for the output panel.
+    pub output_scroll: usize,
+    /// Whether tests are currently running.
+    pub running: bool,
+    /// Whether the app should exit.
+    pub should_quit: bool,
+    /// Path to the test project directory.
+    pub project_dir: PathBuf,
+    /// Join handle for the background test thread.
+    test_thread: Option<JoinHandle<()>>,
+    /// Receiver for test events from the background runner.
+    test_rx: Option<mpsc::Receiver<TestEvent>>,
+}
+
+impl App {
+    /// Create a new `App` with the given test tree and project directory.
+    pub fn new(tree: TestNode, project_dir: PathBuf) -> Self {
+        let expanded = HashSet::new();
+        let visible = tree.flatten_visible(&expanded);
+        Self {
+            tree,
+            expanded,
+            cursor: 0,
+            visible,
+            output_lines: Vec::new(),
+            output_scroll: 0,
+            running: false,
+            should_quit: false,
+            project_dir,
+            test_thread: None,
+            test_rx: None,
+        }
+    }
+
+    /// Dispatch a user action to the appropriate handler.
+    pub fn handle_action(&mut self, action: Action) {
+        match action {
+            Action::Quit => self.should_quit = true,
+            Action::MoveUp => self.move_up(),
+            Action::MoveDown => self.move_down(),
+            Action::ToggleExpand => self.toggle_expand(),
+            Action::CollapseOrParent => self.collapse_or_parent(),
+            Action::RunTests => self.run_selected(),
+            Action::GoTop => self.go_top(),
+            Action::GoBottom => self.go_bottom(),
+            Action::ScrollOutputUp => self.scroll_output_up(),
+            Action::ScrollOutputDown => self.scroll_output_down(),
+            Action::Rediscover => {} // handled in main loop
+        }
+    }
+
+    /// Move the cursor up one row.
+    pub fn move_up(&mut self) {
+        if self.cursor > 0 {
+            self.cursor -= 1;
+        }
+    }
+
+    /// Move the cursor down one row.
+    pub fn move_down(&mut self) {
+        if !self.visible.is_empty() && self.cursor < self.visible.len() - 1 {
+            self.cursor += 1;
+        }
+    }
+
+    /// Jump to the first row.
+    pub fn go_top(&mut self) {
+        self.cursor = 0;
+    }
+
+    /// Jump to the last row.
+    pub fn go_bottom(&mut self) {
+        if !self.visible.is_empty() {
+            self.cursor = self.visible.len() - 1;
+        }
+    }
+
+    /// Toggle expand/collapse on the selected namespace node.
+    pub fn toggle_expand(&mut self) {
+        if let Some(node) = self.visible.get(self.cursor) {
+            if !node.is_leaf {
+                let fqn = node.fqn.clone();
+                if self.expanded.contains(&fqn) {
+                    // Also remove any child expansions
+                    let prefix = format!("{fqn}.");
+                    self.expanded.retain(|k| k != &fqn && !k.starts_with(&prefix));
+                } else {
+                    self.expanded.insert(fqn);
+                }
+                self.refresh_visible();
+            }
+        }
+    }
+
+    /// Collapse the selected namespace, or move to its parent if already collapsed.
+    pub fn collapse_or_parent(&mut self) {
+        if let Some(node) = self.visible.get(self.cursor) {
+            if !node.is_leaf && self.expanded.contains(&node.fqn) {
+                // Collapse this node
+                let fqn = node.fqn.clone();
+                let prefix = format!("{fqn}.");
+                self.expanded.retain(|k| k != &fqn && !k.starts_with(&prefix));
+                self.refresh_visible();
+            } else {
+                // Move to parent: find the last `.` in the FQN
+                let fqn = &node.fqn;
+                if let Some(dot_pos) = fqn.rfind('.') {
+                    let parent_fqn = &fqn[..dot_pos];
+                    // Find the parent in visible list
+                    if let Some(idx) = self.visible.iter().position(|n| n.fqn == parent_fqn) {
+                        self.cursor = idx;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Run tests for the selected node.
+    pub fn run_selected(&mut self) {
+        if self.running {
+            return;
+        }
+
+        let Some(node) = self.visible.get(self.cursor) else {
+            return;
+        };
+
+        let fqn = node.fqn.clone();
+        let is_leaf = node.is_leaf;
+
+        // Set all tests under this node to Running
+        if let Some(subtree) = self.tree.find(&fqn) {
+            let test_fqns = subtree.get_all_test_fqns(&fqn);
+            for test_fqn in &test_fqns {
+                self.tree.set_status(test_fqn, TestStatus::Running);
+            }
+        }
+        self.refresh_visible();
+
+        // Build the filter string for dotnet test
+        let filter = if is_leaf {
+            Some(format!("FullyQualifiedName={fqn}"))
+        } else {
+            Some(format!("FullyQualifiedName~{fqn}"))
+        };
+
+        self.output_lines.clear();
+        self.output_scroll = 0;
+        self.output_lines
+            .push(format!("Running tests: {fqn}"));
+        self.output_lines.push(String::new());
+
+        match async_runner::run_tests_async(self.project_dir.clone(), filter) {
+            Ok(handle) => {
+                self.test_rx = Some(handle.receiver);
+                self.test_thread = Some(handle.join_handle);
+                self.running = true;
+            }
+            Err(e) => {
+                self.output_lines
+                    .push(format!("Failed to start tests: {e}"));
+            }
+        }
+    }
+
+    /// Poll for test events from the background runner (non-blocking).
+    pub fn poll_test_events(&mut self) {
+        let Some(rx) = self.test_rx.take() else { return };
+
+        // Drain all available events
+        let mut finished = false;
+        let mut disconnected = false;
+
+        loop {
+            match rx.try_recv() {
+                Ok(TestEvent::OutputLine(line)) => {
+                    self.output_lines.push(line);
+                    self.output_scroll = self.output_lines.len().saturating_sub(1);
+                }
+                Ok(TestEvent::TestResult {
+                    fqn,
+                    passed,
+                    duration_ms,
+                }) => {
+                    let status = if passed {
+                        TestStatus::Passed
+                    } else {
+                        TestStatus::Failed
+                    };
+                    self.tree.set_status(&fqn, status);
+                    self.refresh_visible();
+
+                    let icon = status.icon();
+                    self.output_lines
+                        .push(format!("  {icon} {fqn} ({duration_ms}ms)"));
+                    self.output_scroll = self.output_lines.len().saturating_sub(1);
+                }
+                Ok(TestEvent::Finished) => {
+                    finished = true;
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+
+        if finished {
+            self.running = false;
+            self.test_thread = None;
+            self.output_lines.push(String::new());
+            self.output_lines.push("Test run finished.".to_string());
+            self.output_scroll = self.output_lines.len().saturating_sub(1);
+            self.refresh_visible();
+        } else if disconnected {
+            self.running = false;
+            self.test_thread = None;
+        } else {
+            // Put the receiver back — still receiving events
+            self.test_rx = Some(rx);
+        }
+    }
+
+    /// Scroll the output panel up by one page-ish amount.
+    pub fn scroll_output_up(&mut self) {
+        self.output_scroll = self.output_scroll.saturating_sub(10);
+    }
+
+    /// Scroll the output panel down.
+    pub fn scroll_output_down(&mut self) {
+        let max = self.output_lines.len().saturating_sub(1);
+        self.output_scroll = (self.output_scroll + 10).min(max);
+    }
+
+    /// Rebuild the visible node list from the tree and expanded set.
+    pub fn refresh_visible(&mut self) {
+        self.visible = self.tree.flatten_visible(&self.expanded);
+        // Clamp cursor
+        if !self.visible.is_empty() && self.cursor >= self.visible.len() {
+            self.cursor = self.visible.len() - 1;
+        }
+    }
+
+    /// Count tests by status for the status bar.
+    pub fn test_counts(&self) -> (usize, usize, usize, usize) {
+        let all_fqns = self.tree.get_all_test_fqns("");
+        let mut passed = 0;
+        let mut failed = 0;
+        let mut running = 0;
+        let mut not_run = 0;
+
+        for fqn in &all_fqns {
+            if let Some(node) = self.tree.find(fqn) {
+                match node.aggregate_status() {
+                    TestStatus::Passed => passed += 1,
+                    TestStatus::Failed => failed += 1,
+                    TestStatus::Running => running += 1,
+                    TestStatus::NotRun => not_run += 1,
+                }
+            }
+        }
+
+        (passed, failed, running, not_run)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn test_app() -> App {
+        let names = vec![
+            "A.B.Test1".to_string(),
+            "A.B.Test2".to_string(),
+            "A.C.Test3".to_string(),
+            "D.Test4".to_string(),
+        ];
+        let tree = TestNode::new(&names);
+        App::new(tree, PathBuf::from("/tmp"))
+    }
+
+    #[test]
+    fn initial_state() {
+        let app = test_app();
+        assert_eq!(app.cursor, 0);
+        assert!(!app.should_quit);
+        assert!(!app.running);
+        // Only top-level nodes visible
+        assert_eq!(app.visible.len(), 2);
+    }
+
+    #[test]
+    fn move_down_and_up() {
+        let mut app = test_app();
+        app.move_down();
+        assert_eq!(app.cursor, 1);
+        app.move_up();
+        assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn move_up_at_top_stays() {
+        let mut app = test_app();
+        app.move_up();
+        assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn move_down_at_bottom_stays() {
+        let mut app = test_app();
+        app.move_down();
+        app.move_down();
+        app.move_down(); // beyond end
+        assert_eq!(app.cursor, 1); // clamped to last item
+    }
+
+    #[test]
+    fn toggle_expand_namespace() {
+        let mut app = test_app();
+        assert_eq!(app.visible.len(), 2); // A, D
+        app.toggle_expand(); // expand A
+        assert!(app.expanded.contains("A"));
+        assert_eq!(app.visible.len(), 4); // A, B, C, D
+    }
+
+    #[test]
+    fn toggle_expand_collapse() {
+        let mut app = test_app();
+        app.toggle_expand(); // expand A
+        assert_eq!(app.visible.len(), 4);
+        app.toggle_expand(); // collapse A
+        assert!(!app.expanded.contains("A"));
+        assert_eq!(app.visible.len(), 2);
+    }
+
+    #[test]
+    fn toggle_expand_on_leaf_does_nothing() {
+        let mut app = test_app();
+        // Expand A, then D, then move to a Test leaf
+        app.toggle_expand(); // expand A (cursor at 0)
+        app.cursor = 1; // B
+        app.toggle_expand(); // expand B
+        app.cursor = 2; // Test1 (leaf)
+        let len_before = app.visible.len();
+        app.toggle_expand(); // should do nothing
+        assert_eq!(app.visible.len(), len_before);
+    }
+
+    #[test]
+    fn go_top_and_bottom() {
+        let mut app = test_app();
+        app.go_bottom();
+        assert_eq!(app.cursor, 1);
+        app.go_top();
+        assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn collapse_or_parent_collapses() {
+        let mut app = test_app();
+        app.toggle_expand(); // expand A
+        assert_eq!(app.visible.len(), 4);
+        app.collapse_or_parent(); // collapse A (cursor at A)
+        assert_eq!(app.visible.len(), 2);
+    }
+
+    #[test]
+    fn collapse_or_parent_moves_to_parent() {
+        let mut app = test_app();
+        app.toggle_expand(); // expand A
+        app.cursor = 1; // B (collapsed child of A)
+        app.collapse_or_parent(); // should move cursor to A
+        assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn handle_action_quit() {
+        let mut app = test_app();
+        app.handle_action(Action::Quit);
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn test_counts_initial() {
+        let app = test_app();
+        let (passed, failed, running, not_run) = app.test_counts();
+        assert_eq!(passed, 0);
+        assert_eq!(failed, 0);
+        assert_eq!(running, 0);
+        assert_eq!(not_run, 4);
+    }
+
+    #[test]
+    fn test_counts_after_status_update() {
+        let mut app = test_app();
+        app.tree.set_status("A.B.Test1", TestStatus::Passed);
+        app.tree.set_status("A.B.Test2", TestStatus::Failed);
+        let (passed, failed, _running, not_run) = app.test_counts();
+        assert_eq!(passed, 1);
+        assert_eq!(failed, 1);
+        assert_eq!(not_run, 2);
+    }
+
+    #[test]
+    fn scroll_output() {
+        let mut app = test_app();
+        for i in 0..20 {
+            app.output_lines.push(format!("line {i}"));
+        }
+        app.scroll_output_down();
+        assert_eq!(app.output_scroll, 10);
+        app.scroll_output_up();
+        assert_eq!(app.output_scroll, 0);
+    }
+}
