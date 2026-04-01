@@ -16,31 +16,29 @@ fn main() -> Result<()> {
     let project_info = discovery::discover_project(&cwd)
         .context("failed to discover test project")?;
 
-    let (project_dir, csproj_path) = match project_info {
+    let client = match &project_info {
         ProjectInfo::Project { csproj_path } => {
-            let dir = csproj_path
-                .parent()
-                .expect("csproj should have parent")
-                .to_path_buf();
-            (dir, csproj_path)
+            eprintln!("Discovered project: {}", csproj_path.display());
+            DotnetClient::from_project(csproj_path)
         }
-        ProjectInfo::Solution { test_projects, .. } => {
-            let first = test_projects
-                .into_iter()
-                .next()
-                .context("no test projects found in solution")?;
-            let dir = first
-                .parent()
-                .expect("csproj should have parent")
-                .to_path_buf();
-            (dir, first)
+        ProjectInfo::Solution {
+            path,
+            test_projects,
+        } => {
+            eprintln!("Discovered solution: {}", path.display());
+            eprintln!(
+                "Found {} test project(s):",
+                test_projects.len()
+            );
+            for p in test_projects {
+                eprintln!("  • {}", p.display());
+            }
+            DotnetClient::from_solution(path, test_projects)
         }
     };
 
-    eprintln!("Discovered project: {}", csproj_path.display());
     eprintln!("Discovering tests...");
 
-    let client = DotnetClient::new(&csproj_path.to_string_lossy());
     let test_names = client
         .discover_tests()
         .context("failed to discover tests")?;
@@ -54,7 +52,7 @@ fn main() -> Result<()> {
     let mut terminal =
         lazytest::tui::terminal::init().context("failed to initialize terminal")?;
 
-    let mut app = App::new(tree, project_dir);
+    let mut app = App::new(tree, client.run_dir().to_path_buf());
 
     // Expand root level by default
     for node in &app.visible {

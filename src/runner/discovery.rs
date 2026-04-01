@@ -106,10 +106,12 @@ fn parse_sln_for_test_projects(sln_path: &Path) -> Result<Vec<PathBuf>> {
         }
 
         let name = parts[3];
-        let relative_path = parts[5];
+        // Normalize Windows backslashes to forward slashes for cross-platform compatibility.
+        // .sln files always use `\` regardless of the OS they were created on.
+        let relative_path = parts[5].replace('\\', "/");
 
         if name.to_lowercase().contains("test") && relative_path.ends_with(".csproj") {
-            let abs_path = sln_dir.join(relative_path);
+            let abs_path = sln_dir.join(&relative_path);
             if abs_path.exists() {
                 projects.push(abs_path);
             } else {
@@ -222,6 +224,109 @@ EndProject
             assert_eq!(csproj_path, csproj);
         } else {
             panic!("expected Project variant (sln had no test projects)");
+        }
+    }
+
+    #[test]
+    fn sln_backslash_paths_are_normalized() {
+        let dir = TempDir::new().unwrap();
+
+        // .sln uses Windows backslashes
+        let sln_content = r#"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Hub.Api.Test", "src\apps\Hub\Hub.Api.Test\Hub.Api.Test.csproj", "{GUID1}"
+EndProject
+"#;
+        let sln_path = dir.path().join("Hub.sln");
+        fs::write(&sln_path, sln_content).unwrap();
+
+        // Create the directory structure with forward slashes (as it exists on disk)
+        let test_proj_dir = dir.path().join("src/apps/Hub/Hub.Api.Test");
+        fs::create_dir_all(&test_proj_dir).unwrap();
+        let test_csproj = test_proj_dir.join("Hub.Api.Test.csproj");
+        fs::write(&test_csproj, "<Project/>").unwrap();
+
+        let result = discover_project(dir.path()).unwrap();
+        if let ProjectInfo::Solution {
+            test_projects, ..
+        } = result
+        {
+            assert_eq!(test_projects.len(), 1);
+            // The path should resolve to the real file, not contain backslashes
+            assert!(test_projects[0].exists(), "normalized path should exist on disk");
+            assert!(
+                !test_projects[0].to_string_lossy().contains('\\'),
+                "path should not contain backslashes: {}",
+                test_projects[0].display()
+            );
+        } else {
+            panic!("expected Solution variant");
+        }
+    }
+
+    #[test]
+    fn sln_forward_slash_paths_pass_through() {
+        let dir = TempDir::new().unwrap();
+
+        // .sln already uses forward slashes
+        let sln_content = r#"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MyApp.Test", "tests/MyApp.Test/MyApp.Test.csproj", "{GUID1}"
+EndProject
+"#;
+        let sln_path = dir.path().join("MyApp.sln");
+        fs::write(&sln_path, sln_content).unwrap();
+
+        let test_proj_dir = dir.path().join("tests/MyApp.Test");
+        fs::create_dir_all(&test_proj_dir).unwrap();
+        let test_csproj = test_proj_dir.join("MyApp.Test.csproj");
+        fs::write(&test_csproj, "<Project/>").unwrap();
+
+        let result = discover_project(dir.path()).unwrap();
+        if let ProjectInfo::Solution {
+            test_projects, ..
+        } = result
+        {
+            assert_eq!(test_projects.len(), 1);
+            assert!(test_projects[0].exists());
+        } else {
+            panic!("expected Solution variant");
+        }
+    }
+
+    #[test]
+    fn sln_discovers_multiple_test_projects() {
+        let dir = TempDir::new().unwrap();
+
+        let sln_content = r#"
+Project("{FAE04EC0}") = "Core", "src\Core\Core.csproj", "{GUID0}"
+EndProject
+Project("{FAE04EC0}") = "Core.Test", "tests\Core.Test\Core.Test.csproj", "{GUID1}"
+EndProject
+Project("{FAE04EC0}") = "Api.Test", "tests\Api.Test\Api.Test.csproj", "{GUID2}"
+EndProject
+Project("{FAE04EC0}") = "Integration.Tests", "tests\Integration.Tests\Integration.Tests.csproj", "{GUID3}"
+EndProject
+"#;
+        let sln_path = dir.path().join("MySolution.sln");
+        fs::write(&sln_path, sln_content).unwrap();
+
+        // Create all three test projects
+        for name in &["Core.Test", "Api.Test", "Integration.Tests"] {
+            let proj_dir = dir.path().join("tests").join(name);
+            fs::create_dir_all(&proj_dir).unwrap();
+            fs::write(proj_dir.join(format!("{name}.csproj")), "<Project/>").unwrap();
+        }
+
+        let result = discover_project(dir.path()).unwrap();
+        if let ProjectInfo::Solution {
+            test_projects, ..
+        } = result
+        {
+            assert_eq!(test_projects.len(), 3);
+            for proj in &test_projects {
+                assert!(proj.exists(), "project should exist: {}", proj.display());
+            }
+        } else {
+            panic!("expected Solution variant");
         }
     }
 }
