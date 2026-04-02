@@ -4,6 +4,7 @@
 //! event polling, key bindings, and widget rendering.
 
 pub mod app;
+pub mod bootstrap;
 pub mod event;
 pub mod keys;
 pub mod terminal;

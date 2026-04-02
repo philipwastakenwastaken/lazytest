@@ -200,6 +200,38 @@ EndProject
     }
 
     #[test]
+    fn sln_with_test_projects_is_preferred_over_csproj_in_same_dir() {
+        let dir = TempDir::new().unwrap();
+
+        let sln_content = r#"
+Project("{FAE04EC0}") = "MyApp.Test", "tests\MyApp.Test\MyApp.Test.csproj", "{GUID1}"
+EndProject
+"#;
+        let sln_path = dir.path().join("MyApp.sln");
+        fs::write(&sln_path, sln_content).unwrap();
+
+        let csproj = dir.path().join("Fallback.csproj");
+        fs::write(&csproj, "<Project/>").unwrap();
+
+        let test_proj_dir = dir.path().join("tests").join("MyApp.Test");
+        fs::create_dir_all(&test_proj_dir).unwrap();
+        let test_csproj = test_proj_dir.join("MyApp.Test.csproj");
+        fs::write(&test_csproj, "<Project/>").unwrap();
+
+        let result = discover_project(dir.path()).unwrap();
+        if let ProjectInfo::Solution {
+            path,
+            test_projects,
+        } = result
+        {
+            assert_eq!(path, sln_path);
+            assert_eq!(test_projects, vec![test_csproj]);
+        } else {
+            panic!("expected Solution variant to be preferred over csproj");
+        }
+    }
+
+    #[test]
     fn discover_nothing_returns_error() {
         let dir = TempDir::new().unwrap();
         let child = dir.path().join("empty");
