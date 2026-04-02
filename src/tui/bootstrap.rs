@@ -12,6 +12,7 @@ use crate::domain::TestNode;
 use crate::error::{LazyTestError, Result};
 use crate::runner::discovery::{self, ProjectInfo};
 use crate::runner::dotnet::{DiscoveryReporter, DiscoveryStage, OutputStream};
+use crate::runner::launcher::DotnetLauncher;
 use crate::runner::{DotnetClient, TestClient};
 
 use super::app::App;
@@ -97,6 +98,11 @@ pub trait BootstrapClient: TestClient {
     /// Directory used for `dotnet test` execution.
     fn run_dir(&self) -> &Path;
 
+    /// The resolved dotnet launcher, if this client has one.
+    fn dotnet_launcher(&self) -> Option<DotnetLauncher> {
+        None
+    }
+
     /// Discover tests while optionally reporting deeper runner phases.
     fn discover_tests_with_reporter(
         &self,
@@ -110,6 +116,10 @@ pub trait BootstrapClient: TestClient {
 impl BootstrapClient for DotnetClient {
     fn run_dir(&self) -> &Path {
         self.run_dir()
+    }
+
+    fn dotnet_launcher(&self) -> Option<DotnetLauncher> {
+        self.dotnet_launcher()
     }
 
     fn discover_tests_with_reporter(
@@ -198,7 +208,11 @@ pub fn bootstrap_app_with_reporter<D: BootstrapDeps>(
         .inspect_err(|err| report_startup_failure(reporter, err))?;
     let test_count = test_names.len();
     reporter.report(StartupStage::Ready { test_count });
-    let app = app_from_test_names(client.run_dir().to_path_buf(), &test_names);
+    let app = app_from_test_names(
+        client.run_dir().to_path_buf(),
+        &test_names,
+        client.dotnet_launcher(),
+    );
 
     Ok(BootstrappedApp {
         project_info,
@@ -216,9 +230,17 @@ pub fn rediscover_app<C: BootstrapClient>(app: &mut App, client: &C) -> Result<u
 }
 
 /// Build a new app from discovered test names and expand all root namespaces.
-pub fn app_from_test_names(project_dir: PathBuf, test_names: &[String]) -> App {
+pub fn app_from_test_names(
+    project_dir: PathBuf,
+    test_names: &[String],
+    dotnet_launcher: Option<DotnetLauncher>,
+) -> App {
     let tree = TestNode::new(test_names).compress();
-    let mut app = App::new(tree, project_dir);
+    let mut app = if let Some(launcher) = dotnet_launcher {
+        App::with_dotnet_launcher(tree, project_dir, launcher)
+    } else {
+        App::new(tree, project_dir)
+    };
     expand_root_namespaces(&mut app);
     app
 }

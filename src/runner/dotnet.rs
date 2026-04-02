@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output, Stdio};
+use std::process::{ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -13,6 +13,7 @@ use tempfile::NamedTempFile;
 
 use crate::error::{LazyTestError, Result};
 use crate::runner::client::TestClient;
+use crate::runner::launcher::{DotnetLauncher, RequiredRuntime, resolve_dotnet_launcher};
 
 /// Observable phases while discovering tests from a .NET project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +69,7 @@ impl DiscoveryReporter for SilentDiscoveryReporter {
 trait DotnetCommandRunner: Send + Sync {
     fn run(
         &self,
+        launcher: &DotnetLauncher,
         run_dir: &Path,
         args: &[OsString],
         on_stdout: &mut dyn FnMut(String),
@@ -82,12 +84,13 @@ const POST_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_millis(50);
 impl DotnetCommandRunner for ProcessDotnetCommandRunner {
     fn run(
         &self,
+        launcher: &DotnetLauncher,
         run_dir: &Path,
         args: &[OsString],
         on_stdout: &mut dyn FnMut(String),
         on_stderr: &mut dyn FnMut(String),
     ) -> io::Result<Output> {
-        let mut cmd = Command::new("dotnet");
+        let mut cmd = launcher.command();
         cmd.current_dir(run_dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -124,18 +127,62 @@ pub struct DotnetClient {
     run_dir: PathBuf,
     /// DLL paths for test discovery via `dotnet vstest` (one per test project).
     dll_paths: Vec<PathBuf>,
+    /// Required runtimes inferred from the project target frameworks.
+    required_runtimes: Vec<RequiredRuntime>,
+    /// The selected dotnet launcher for this client, if resolution succeeded.
+    launcher: Option<DotnetLauncher>,
+    /// Human-readable resolution diagnostics for launcher selection.
+    launcher_diagnostics: Vec<String>,
     /// Command runner used for external `dotnet` invocations.
     command_runner: Box<dyn DotnetCommandRunner>,
 }
 
-/// Parse `<TargetFramework>` from a `.csproj` file using simple string search.
-fn parse_target_framework(csproj_path: &Path) -> Option<String> {
-    let content = fs::read_to_string(csproj_path).ok()?;
-    let start_tag = "<TargetFramework>";
-    let end_tag = "</TargetFramework>";
-    let start = content.find(start_tag)? + start_tag.len();
-    let end = content[start..].find(end_tag)? + start;
+fn parse_xml_tag(content: &str, tag_name: &str) -> Option<String> {
+    let start_tag = format!("<{tag_name}>");
+    let end_tag = format!("</{tag_name}>");
+    let start = content.find(&start_tag)? + start_tag.len();
+    let end = content[start..].find(&end_tag)? + start;
     Some(content[start..end].trim().to_string())
+}
+
+/// Parse `<TargetFramework>` or `<TargetFrameworks>` from a `.csproj` file.
+fn parse_target_frameworks(csproj_path: &Path) -> Vec<String> {
+    let Ok(content) = fs::read_to_string(csproj_path) else {
+        return Vec::new();
+    };
+    if let Some(target_frameworks) = parse_xml_tag(&content, "TargetFrameworks") {
+        return target_frameworks
+            .split(';')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(String::from)
+            .collect();
+    }
+
+    parse_xml_tag(&content, "TargetFramework")
+        .into_iter()
+        .collect()
+}
+
+/// Parse the first target framework from a `.csproj` file.
+fn parse_target_framework(csproj_path: &Path) -> Option<String> {
+    parse_target_frameworks(csproj_path).into_iter().next()
+}
+
+fn required_runtimes_for_projects(csproj_paths: &[PathBuf]) -> Vec<RequiredRuntime> {
+    let mut required_runtimes = Vec::new();
+    for csproj_path in csproj_paths {
+        for target_framework in parse_target_frameworks(csproj_path) {
+            if let Some(required_runtime) =
+                RequiredRuntime::from_target_framework(&target_framework)
+            {
+                if !required_runtimes.contains(&required_runtime) {
+                    required_runtimes.push(required_runtime);
+                }
+            }
+        }
+    }
+    required_runtimes
 }
 
 /// Find a DLL by scanning `bin/Debug/*/name.dll` directories.
@@ -191,7 +238,8 @@ impl DotnetClient {
             .expect("a .csproj should have a parent directory")
             .to_path_buf();
         let dll_path = dll_path_for_csproj(csproj_path);
-        Self::new(run_dir, vec![dll_path])
+        let required_runtimes = required_runtimes_for_projects(&[csproj_path.to_path_buf()]);
+        Self::new(run_dir, vec![dll_path], required_runtimes)
     }
 
     /// Create a client for a solution with one or more test projects.
@@ -207,13 +255,22 @@ impl DotnetClient {
             .iter()
             .map(|p| dll_path_for_csproj(p))
             .collect();
-        Self::new(run_dir, dll_paths)
+        let required_runtimes = required_runtimes_for_projects(test_csproj_paths);
+        Self::new(run_dir, dll_paths, required_runtimes)
     }
 
-    fn new(run_dir: PathBuf, dll_paths: Vec<PathBuf>) -> Self {
+    fn new(
+        run_dir: PathBuf,
+        dll_paths: Vec<PathBuf>,
+        required_runtimes: Vec<RequiredRuntime>,
+    ) -> Self {
+        let resolution = resolve_dotnet_launcher(&required_runtimes);
         Self {
             run_dir,
             dll_paths,
+            required_runtimes,
+            launcher: resolution.launcher,
+            launcher_diagnostics: resolution.diagnostics,
             command_runner: Box::new(ProcessDotnetCommandRunner),
         }
     }
@@ -227,6 +284,11 @@ impl DotnetClient {
         Self {
             run_dir,
             dll_paths,
+            required_runtimes: Vec::new(),
+            launcher: Some(DotnetLauncher::inherited_path()),
+            launcher_diagnostics: vec![
+                "Selected dotnet (inherited PATH) for test command runner.".to_string(),
+            ],
             command_runner,
         }
     }
@@ -236,11 +298,52 @@ impl DotnetClient {
         &self.run_dir
     }
 
+    /// The resolved dotnet launcher used by this client, if selection succeeded.
+    pub fn dotnet_launcher(&self) -> Option<DotnetLauncher> {
+        self.launcher.clone()
+    }
+
+    fn ensure_launcher(&self) -> Result<&DotnetLauncher> {
+        self.launcher
+            .as_ref()
+            .ok_or_else(|| LazyTestError::DotnetFailed {
+                message: self.launcher_resolution_message(),
+            })
+    }
+
+    fn launcher_resolution_message(&self) -> String {
+        let mut message = if self.required_runtimes.is_empty() {
+            "Unable to select a `dotnet` launcher. The project target runtime could not be determined."
+                .to_string()
+        } else {
+            format!(
+                "Unable to find a `dotnet` launcher that can run {}.",
+                display_required_runtimes(&self.required_runtimes)
+            )
+        };
+
+        if !self.launcher_diagnostics.is_empty() {
+            message.push_str("\nLauncher resolution details:");
+            for line in &self.launcher_diagnostics {
+                message.push_str("\n- ");
+                message.push_str(line);
+            }
+        }
+
+        message
+    }
+
     /// Discover tests while reporting the internal restore/build/vstest phases.
     pub fn discover_tests_with_reporter(
         &self,
         reporter: &dyn DiscoveryReporter,
     ) -> Result<Vec<String>> {
+        self.ensure_launcher().inspect_err(|err| {
+            reporter.report(DiscoveryStage::Failed {
+                step: "launcher",
+                message: err.to_string(),
+            });
+        })?;
         self.run_checked_step(
             "restore",
             DiscoveryStage::Restoring,
@@ -330,9 +433,21 @@ impl DotnetClient {
             });
         };
 
+        let launcher = self.ensure_launcher().inspect_err(|err| {
+            reporter.report(DiscoveryStage::Failed {
+                step,
+                message: err.to_string(),
+            });
+        })?;
         let output = self
             .command_runner
-            .run(&self.run_dir, args, &mut on_stdout, &mut on_stderr)
+            .run(
+                launcher,
+                &self.run_dir,
+                args,
+                &mut on_stdout,
+                &mut on_stderr,
+            )
             .inspect_err(|err| {
                 reporter.report(DiscoveryStage::Failed {
                     step,
@@ -343,7 +458,7 @@ impl DotnetClient {
             return Ok(output);
         }
 
-        let message = command_failure_message(step, &output);
+        let message = command_failure_message(step, &output, launcher, &self.launcher_diagnostics);
         reporter.report(DiscoveryStage::Failed {
             step,
             message: message.clone(),
@@ -359,7 +474,8 @@ impl TestClient for DotnetClient {
     }
 
     fn run_tests(&self, filter: Option<&str>) -> Result<String> {
-        let mut cmd = Command::new("dotnet");
+        let launcher = self.ensure_launcher()?;
+        let mut cmd = launcher.command();
         cmd.arg("test").current_dir(&self.run_dir);
 
         if let Some(f) = filter {
@@ -373,9 +489,17 @@ impl TestClient for DotnetClient {
         if !output.status.success() {
             // Tests failing is not an error — the output still has results.
             // Only return an error if dotnet itself crashed.
-            if stderr.contains("Build FAILED") {
+            if stderr.contains("Build FAILED")
+                || indicates_missing_runtime(&stdout)
+                || indicates_missing_runtime(&stderr)
+            {
                 return Err(LazyTestError::DotnetFailed {
-                    message: format!("Build failed:\n{stderr}"),
+                    message: command_failure_message(
+                        "test",
+                        &output,
+                        launcher,
+                        &self.launcher_diagnostics,
+                    ),
                 });
             }
         }
@@ -384,11 +508,26 @@ impl TestClient for DotnetClient {
     }
 }
 
-fn command_failure_message(step: &str, output: &Output) -> String {
+fn command_failure_message(
+    step: &str,
+    output: &Output,
+    launcher: &DotnetLauncher,
+    launcher_diagnostics: &[String],
+) -> String {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     let mut message = format!("dotnet {step} exited with {}", output.status);
+    message.push_str("\nlauncher:\n");
+    message.push_str(&format!("{}\n", launcher.display_name()));
+    if !launcher_diagnostics.is_empty() {
+        message.push_str("launcher resolution:\n");
+        for line in launcher_diagnostics {
+            message.push_str("- ");
+            message.push_str(line);
+            message.push('\n');
+        }
+    }
     if !stdout.trim().is_empty() {
         message.push_str("\nstdout:\n");
         message.push_str(stdout.trim_end());
@@ -398,6 +537,20 @@ fn command_failure_message(step: &str, output: &Output) -> String {
         message.push_str(stderr.trim_end());
     }
     message
+}
+
+fn indicates_missing_runtime(output: &str) -> bool {
+    output.contains("You must install or update .NET to run this application.")
+        || (output.contains("Framework: 'Microsoft.NETCore.App'")
+            && output.contains(".NET location:"))
+}
+
+fn display_required_runtimes(required_runtimes: &[RequiredRuntime]) -> String {
+    required_runtimes
+        .iter()
+        .map(RequiredRuntime::display_name)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 enum CommandEvent {
@@ -618,6 +771,7 @@ mod tests {
     impl DotnetCommandRunner for ScriptedCommandRunner {
         fn run(
             &self,
+            _launcher: &DotnetLauncher,
             _run_dir: &Path,
             args: &[OsString],
             on_stdout: &mut dyn FnMut(String),
@@ -686,6 +840,7 @@ mod tests {
     impl DotnetCommandRunner for HoldOpenBuildRunner {
         fn run(
             &self,
+            _launcher: &DotnetLauncher,
             _run_dir: &Path,
             args: &[OsString],
             on_stdout: &mut dyn FnMut(String),
@@ -900,6 +1055,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parse_target_framework(&csproj), Some("net6.0".to_string()));
+    }
+
+    #[test]
+    fn parse_target_frameworks_multiple() {
+        let dir = TempDir::new().unwrap();
+        let csproj = dir.path().join("MyApp.csproj");
+        fs::write(
+            &csproj,
+            r#"<Project><PropertyGroup><TargetFrameworks>net8.0;net9.0</TargetFrameworks></PropertyGroup></Project>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_target_frameworks(&csproj),
+            vec!["net8.0".to_string(), "net9.0".to_string()]
+        );
     }
 
     #[test]
@@ -1379,8 +1549,7 @@ mod tests {
                 DiscoveryStage::Restoring,
                 DiscoveryStage::Failed {
                     step: "restore",
-                    message: "dotnet restore exited with exit status: 1\nstderr:\nrestore failed"
-                        .to_string(),
+                    message: "dotnet restore exited with exit status: 1\nlauncher:\ndotnet (inherited PATH)\nlauncher resolution:\n- Selected dotnet (inherited PATH) for test command runner.\n\nstderr:\nrestore failed".to_string(),
                 },
             ]
         );
@@ -1423,8 +1592,7 @@ mod tests {
                 DiscoveryStage::Building,
                 DiscoveryStage::Failed {
                     step: "build",
-                    message: "dotnet build exited with exit status: 1\nstderr:\nbuild failed"
-                        .to_string(),
+                    message: "dotnet build exited with exit status: 1\nlauncher:\ndotnet (inherited PATH)\nlauncher resolution:\n- Selected dotnet (inherited PATH) for test command runner.\n\nstderr:\nbuild failed".to_string(),
                 },
             ]
         );
@@ -1477,8 +1645,7 @@ mod tests {
                 DiscoveryStage::ListingTests { dll_path: dll },
                 DiscoveryStage::Failed {
                     step: "vstest",
-                    message: "dotnet vstest exited with exit status: 1\nstderr:\nlisting failed"
-                        .to_string(),
+                    message: "dotnet vstest exited with exit status: 1\nlauncher:\ndotnet (inherited PATH)\nlauncher resolution:\n- Selected dotnet (inherited PATH) for test command runner.\n\nstderr:\nlisting failed".to_string(),
                 },
             ]
         );

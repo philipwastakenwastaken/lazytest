@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 
 use crate::domain::test_node::FlatNode;
 use crate::domain::{TestEvent, TestNode, TestStatus};
+use crate::runner::launcher::DotnetLauncher;
 use crate::runner::{self, TestRunHandle};
 use crate::tui::clipboard::{Clipboard, SystemClipboard};
 use crate::tui::keys::Action;
@@ -23,11 +24,25 @@ pub trait TestRunStarter {
     fn start(&self, project_dir: PathBuf, filter: Option<String>) -> io::Result<TestRunHandle>;
 }
 
-struct AsyncTestRunStarter;
+struct AsyncTestRunStarter {
+    launcher: DotnetLauncher,
+}
+
+impl AsyncTestRunStarter {
+    fn new(launcher: DotnetLauncher) -> Self {
+        Self { launcher }
+    }
+}
+
+impl Default for AsyncTestRunStarter {
+    fn default() -> Self {
+        Self::new(DotnetLauncher::inherited_path())
+    }
+}
 
 impl TestRunStarter for AsyncTestRunStarter {
     fn start(&self, project_dir: PathBuf, filter: Option<String>) -> io::Result<TestRunHandle> {
-        runner::async_runner::run_tests_async(project_dir, filter)
+        runner::async_runner::run_tests_async(project_dir, filter, self.launcher.clone())
     }
 }
 
@@ -69,7 +84,21 @@ impl App {
         Self::with_services(
             tree,
             project_dir,
-            Rc::new(AsyncTestRunStarter),
+            Rc::new(AsyncTestRunStarter::default()),
+            Rc::new(SystemClipboard),
+        )
+    }
+
+    /// Create a new `App` that runs tests with a specific resolved dotnet launcher.
+    pub fn with_dotnet_launcher(
+        tree: TestNode,
+        project_dir: PathBuf,
+        launcher: DotnetLauncher,
+    ) -> Self {
+        Self::with_services(
+            tree,
+            project_dir,
+            Rc::new(AsyncTestRunStarter::new(launcher)),
             Rc::new(SystemClipboard),
         )
     }
@@ -444,7 +473,7 @@ mod tests {
         App::with_services(
             tree,
             PathBuf::from("/tmp"),
-            Rc::new(AsyncTestRunStarter),
+            Rc::new(AsyncTestRunStarter::default()),
             clipboard,
         )
     }

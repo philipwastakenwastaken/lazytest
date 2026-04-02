@@ -8,9 +8,11 @@ pub mod async_runner;
 pub mod client;
 pub mod discovery;
 pub mod dotnet;
+pub mod launcher;
 pub mod output_parser;
 
 pub use async_runner::TestRunHandle;
 pub use client::TestClient;
 pub use discovery::discover_project;
 pub use dotnet::DotnetClient;
+pub use launcher::DotnetLauncher;

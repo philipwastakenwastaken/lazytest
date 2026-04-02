@@ -4,11 +4,12 @@
 //! to the TUI event loop via a channel.
 
 use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
 use crate::domain::TestEvent;
+use crate::runner::launcher::DotnetLauncher;
 use crate::runner::output_parser;
 
 /// A handle to a running test process and its event stream.
@@ -51,11 +52,12 @@ impl TestRunHandle {
 pub fn run_tests_async(
     project_dir: std::path::PathBuf,
     filter: Option<String>,
+    launcher: DotnetLauncher,
 ) -> std::io::Result<TestRunHandle> {
     let (tx, rx) = mpsc::channel();
 
     let handle = thread::spawn(move || {
-        let result = run_and_stream(&project_dir, filter.as_deref(), &tx);
+        let result = run_and_stream(&project_dir, filter.as_deref(), launcher, &tx);
         if let Err(e) = result {
             let _ = tx.send(TestEvent::OutputLine(format!("Error: {e}")));
         }
@@ -69,9 +71,10 @@ pub fn run_tests_async(
 fn run_and_stream(
     project_dir: &std::path::Path,
     filter: Option<&str>,
+    launcher: DotnetLauncher,
     tx: &mpsc::Sender<TestEvent>,
 ) -> std::io::Result<()> {
-    let mut cmd = Command::new("dotnet");
+    let mut cmd = launcher.command();
     cmd.arg("test")
         .current_dir(project_dir)
         .stdout(Stdio::piped())

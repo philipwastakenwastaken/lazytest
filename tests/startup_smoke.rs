@@ -42,7 +42,7 @@ fn startup_smoke_reaches_listing_when_build_parent_exits_but_background_child_ho
     let saw_listing = wait_for_stderr_line(
         &smoke.stderr_lines,
         "Starting up: listing tests from",
-        Duration::from_secs(2),
+        Duration::from_secs(5),
         &mut collected_stderr,
     );
 
@@ -63,7 +63,7 @@ fn startup_smoke_surfaces_build_stdout_before_build_finishes() {
     let saw_output = wait_for_stderr_line(
         &smoke.stderr_lines,
         build_output,
-        Duration::from_secs(2),
+        Duration::from_secs(5),
         &mut collected_stderr,
     );
     let still_running = smoke.child.try_wait().unwrap().is_none();
@@ -88,7 +88,7 @@ fn startup_smoke_build_command_includes_no_restore() {
     let saw_marker = wait_for_stderr_line(
         &smoke.stderr_lines,
         "Starting up: building test project...",
-        Duration::from_secs(2),
+        Duration::from_secs(5),
         &mut collected_stderr,
     );
 
@@ -107,6 +107,105 @@ fn startup_smoke_build_command_includes_no_restore() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn startup_smoke_falls_back_to_shell_dotnet_when_path_dotnet_lacks_required_runtime() {
+    let project_dir = TempDir::new().unwrap();
+    let release_file = project_dir.path().join("cleanup.txt");
+    let path_bin_dir = project_dir.path().join("path-bin");
+    let shell_bin_dir = project_dir.path().join("shell-bin");
+    let path_args_log = project_dir.path().join("path-dotnet-args.log");
+    let shell_args_log = project_dir.path().join("shell-dotnet-args.log");
+    let shell_script = project_dir.path().join("fake-shell");
+    fs::create_dir_all(&path_bin_dir).unwrap();
+    fs::create_dir_all(&shell_bin_dir).unwrap();
+
+    write_runtime_aware_fake_dotnet(
+        &path_bin_dir.join("dotnet"),
+        &path_args_log,
+        &["Microsoft.NETCore.App 9.0.4 [/tmp/path-dotnet/shared/Microsoft.NETCore.App]"],
+        false,
+    )
+    .unwrap();
+
+    let shell_dotnet = shell_bin_dir.join("dotnet");
+    write_runtime_aware_fake_dotnet(
+        &shell_dotnet,
+        &shell_args_log,
+        &["Microsoft.NETCore.App 8.0.12 [/tmp/shell-dotnet/shared/Microsoft.NETCore.App]"],
+        true,
+    )
+    .unwrap();
+    write_fake_shell(&shell_script, &shell_dotnet).unwrap();
+
+    fs::write(
+        project_dir.path().join("App.Tests.csproj"),
+        r#"<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"#,
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lazytest"))
+        .current_dir(project_dir.path())
+        .env("PATH", prepend_path(&path_bin_dir))
+        .env("SHELL", &shell_script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let stderr_lines = spawn_stderr_reader(child.stderr.take().unwrap());
+    let mut collected_stderr = Vec::new();
+    let saw_found_tests = wait_for_stderr_line(
+        &stderr_lines,
+        "Found 1 tests",
+        Duration::from_secs(5),
+        &mut collected_stderr,
+    );
+
+    cleanup_child(&mut child, &release_file);
+
+    assert!(
+        saw_found_tests,
+        "lazytest never completed startup with the shell dotnet fallback; stderr: {collected_stderr:?}"
+    );
+
+    let path_args_log = fs::read_to_string(path_args_log).unwrap();
+    assert!(
+        path_args_log.lines().any(|line| line == "--list-runtimes"),
+        "expected inherited PATH dotnet to be inspected first; logged args: {path_args_log:?}"
+    );
+    assert!(
+        !path_args_log.lines().any(|line| matches!(
+            line,
+            "restore" | "build -c Debug --no-restore"
+        ) || line.starts_with("vstest ")),
+        "incompatible PATH dotnet should not run restore/build/vstest; logged args: {path_args_log:?}"
+    );
+
+    let shell_args_log = fs::read_to_string(shell_args_log).unwrap();
+    assert!(
+        shell_args_log.lines().any(|line| line == "--list-runtimes"),
+        "expected shell-resolved dotnet to be validated; logged args: {shell_args_log:?}"
+    );
+    assert!(
+        shell_args_log.lines().any(|line| line == "restore"),
+        "expected restore to run with the shell-resolved dotnet; logged args: {shell_args_log:?}"
+    );
+    assert!(
+        shell_args_log
+            .lines()
+            .any(|line| line == "build -c Debug --no-restore"),
+        "expected build to run with the shell-resolved dotnet; logged args: {shell_args_log:?}"
+    );
+    assert!(
+        shell_args_log
+            .lines()
+            .any(|line| line.starts_with("vstest ")),
+        "expected vstest to run with the shell-resolved dotnet; logged args: {shell_args_log:?}"
+    );
+}
+
 fn assert_last_startup_phase_when_step_blocks(block_step: &str, expected_marker: &str) {
     let mut smoke = start_with_fake_dotnet(block_step, None, false);
 
@@ -114,7 +213,7 @@ fn assert_last_startup_phase_when_step_blocks(block_step: &str, expected_marker:
     let saw_marker = wait_for_stderr_line(
         &smoke.stderr_lines,
         expected_marker,
-        Duration::from_secs(2),
+        Duration::from_secs(5),
         &mut collected_stderr,
     );
     let still_running = smoke.child.try_wait().unwrap().is_none();
@@ -259,6 +358,10 @@ fn write_fake_dotnet(
     let script = format!(
         r#"#!/bin/sh
 printf '%s\n' "$*" >> "{args_log}"
+if [ "$1" = "--list-runtimes" ]; then
+  printf '%s\n' "Microsoft.NETCore.App 8.0.12 [/tmp/fake-dotnet/shared/Microsoft.NETCore.App]"
+  exit 0
+fi
 if [ "$1" = "build" ] && [ -n "{build_output_line}" ]; then
   printf '%s\n' "{build_output_line}"
 fi
@@ -296,6 +399,70 @@ exit 0
     Ok(())
 }
 
+#[cfg(unix)]
+fn write_runtime_aware_fake_dotnet(
+    script_path: &Path,
+    args_log: &Path,
+    runtime_lines: &[&str],
+    supports_commands: bool,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let runtime_output = runtime_lines
+        .iter()
+        .map(|line| format!("  printf '%s\\n' \"{line}\""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "{args_log}"
+if [ "$1" = "--list-runtimes" ]; then
+{runtime_output}
+  exit 0
+fi
+if [ "{supports_commands}" != "1" ]; then
+  exit 97
+fi
+if [ "$1" = "vstest" ]; then
+  for arg in "$@"; do
+    case "$arg" in
+      /ListTestsTargetPath:*)
+        list_path="${{arg#/ListTestsTargetPath:}}"
+        printf '%s\n' "A.Test1" > "$list_path"
+        ;;
+    esac
+  done
+fi
+exit 0
+"#,
+        args_log = args_log.display(),
+        runtime_output = runtime_output,
+        supports_commands = if supports_commands { "1" } else { "0" },
+    );
+    fs::write(script_path, script)?;
+    let mut permissions = fs::metadata(script_path)?.permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(script_path, permissions)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_fake_shell(shell_path: &Path, resolved_dotnet: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "{resolved_dotnet}"
+"#,
+        resolved_dotnet = resolved_dotnet.display(),
+    );
+    fs::write(shell_path, script)?;
+    let mut permissions = fs::metadata(shell_path)?.permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(shell_path, permissions)?;
+    Ok(())
+}
+
 #[cfg(windows)]
 fn write_fake_dotnet(
     bin_dir: &Path,
@@ -309,6 +476,10 @@ fn write_fake_dotnet(
     let script = format!(
         r#"@echo off
 >> "{args_log}" echo %*
+if "%1"=="--list-runtimes" (
+  echo Microsoft.NETCore.App 8.0.12 [/tmp/fake-dotnet/shared/Microsoft.NETCore.App]
+  exit /b 0
+)
 if "%1"=="build" if not "{build_output_line}"=="" echo {build_output_line}
 if "%1"=="build" if "{hold_build_pipe_open}"=="1" start /b cmd /c "call :hold_open"
 if "%1"=="{block_step}" (
