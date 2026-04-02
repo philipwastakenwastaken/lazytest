@@ -7,6 +7,7 @@ A terminal user interface (TUI) for discovering and running C# (.NET) tests — 
 - **Auto-detect** `.sln` or `.csproj` test projects from the current directory
 - **Namespace tree** — browse tests as an expandable/collapsible hierarchy
 - **Live output** — test results stream in real-time in the right panel
+- **Clipboard copy** — yank the full output panel to the system clipboard
 - **Status icons** — `✓` passed, `✗` failed, `○` not run, `⟳` running
 - **Namespace aggregation** — namespaces show the worst child status
 - **vim-style navigation** — `j`/`k`, `h`/`l`, `g`/`G`
@@ -60,6 +61,7 @@ The app will:
 | `j` / `↓` | Move cursor down |
 | `k` / `↑` | Move cursor up |
 | `Enter` | Run tests for selected node |
+| `y` | Copy the full Output panel to clipboard |
 | `Space` / `→` / `l` | Expand/collapse namespace |
 | `←` / `h` | Collapse or go to parent |
 | `q` / `Ctrl+C` | Quit |

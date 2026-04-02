@@ -7,6 +7,7 @@ use std::sync::mpsc;
 use lazytest::domain::{TestEvent, TestNode, TestStatus};
 use lazytest::runner::TestRunHandle;
 use lazytest::tui::app::{App, TestRunStarter};
+use lazytest::tui::clipboard::Clipboard;
 use lazytest::tui::keys::Action;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +63,34 @@ impl TestRunStarter for ScriptedTestRunStarter {
     }
 }
 
+#[derive(Default)]
+struct ScriptedClipboard {
+    copies: RefCell<Vec<String>>,
+    next_error: RefCell<Option<String>>,
+}
+
+impl ScriptedClipboard {
+    fn fail_next(&self, message: impl Into<String>) {
+        *self.next_error.borrow_mut() = Some(message.into());
+    }
+}
+
+impl Clipboard for ScriptedClipboard {
+    fn copy_text(&self, text: &str) -> Result<(), String> {
+        if let Some(message) = self.next_error.borrow_mut().take() {
+            return Err(message);
+        }
+
+        self.copies.borrow_mut().push(text.to_string());
+        Ok(())
+    }
+}
+
 fn test_app(starter: Rc<dyn TestRunStarter>) -> App {
+    test_app_with_clipboard(starter, Rc::new(ScriptedClipboard::default()))
+}
+
+fn test_app_with_clipboard(starter: Rc<dyn TestRunStarter>, clipboard: Rc<dyn Clipboard>) -> App {
     let names = vec![
         "A.B.Test1".to_string(),
         "A.B.Test2".to_string(),
@@ -70,7 +98,7 @@ fn test_app(starter: Rc<dyn TestRunStarter>) -> App {
         "D.Test4".to_string(),
     ];
     let tree = TestNode::new(&names).compress();
-    App::with_test_run_starter(tree, PathBuf::from("/tmp/project"), starter)
+    App::with_services(tree, PathBuf::from("/tmp/project"), starter, clipboard)
 }
 
 fn status(app: &App, fqn: &str) -> TestStatus {
@@ -179,5 +207,62 @@ fn start_failure_preserves_existing_statuses_and_reports_error() {
     assert_eq!(
         app.output_lines,
         vec!["Failed to start tests for A.B: boom".to_string()]
+    );
+}
+
+#[test]
+fn copy_output_uses_the_full_current_output_buffer() {
+    let starter = Rc::new(ScriptedTestRunStarter::default());
+    let clipboard = Rc::new(ScriptedClipboard::default());
+    let mut app = test_app_with_clipboard(starter.clone(), clipboard.clone());
+
+    app.handle_action(Action::ToggleExpand);
+    app.handle_action(Action::MoveDown);
+    assert_eq!(app.visible[app.cursor].fqn, "A.B");
+
+    app.handle_action(Action::RunTests);
+    starter.send(TestEvent::OutputLine("starting run".to_string()));
+    starter.send(TestEvent::TestResult {
+        fqn: "A.B.Test1".to_string(),
+        passed: true,
+        duration_ms: 42,
+    });
+    starter.send(TestEvent::Finished);
+    app.poll_test_events();
+
+    app.handle_action(Action::CopyOutput);
+
+    let expected_output = [
+        "Running tests: A.B",
+        "",
+        "starting run",
+        "  ✓ A.B.Test1 (42ms)",
+        "",
+        "Test run finished.",
+    ]
+    .join("\n");
+    let copies = clipboard.copies.borrow();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0], expected_output);
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Copied output to clipboard")
+    );
+}
+
+#[test]
+fn copy_output_failure_keeps_output_visible_and_reports_error() {
+    let starter = Rc::new(ScriptedTestRunStarter::default());
+    let clipboard = Rc::new(ScriptedClipboard::default());
+    clipboard.fail_next("clipboard unavailable");
+    let mut app = test_app_with_clipboard(starter, clipboard);
+    app.output_lines = vec!["failure details".to_string()];
+
+    app.handle_action(Action::CopyOutput);
+
+    assert_eq!(app.output_lines, vec!["failure details".to_string()]);
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Failed to copy output: clipboard unavailable")
     );
 }

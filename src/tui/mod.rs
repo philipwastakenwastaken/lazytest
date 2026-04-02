@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod bootstrap;
+pub mod clipboard;
 pub mod event;
 pub mod keys;
 pub mod terminal;
@@ -51,10 +52,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     // Status bar
     let (passed, failed, running, not_run) = app.test_counts();
-    let status_text = format!(
-        " ✓{passed}  ✗{failed}  ⟳{running}  ○{not_run}  │  {}",
-        keys::help_text()
-    );
+    let counts_text = format!(" ✓{passed}  ✗{failed}  ⟳{running}  ○{not_run}");
+    let status_text = match app.status_message.as_deref() {
+        Some(message) => format!("{counts_text}  │  {message}  │  {}", keys::help_text()),
+        None => format!("{counts_text}  │  {}", keys::help_text()),
+    };
     let status_bar =
         Paragraph::new(status_text).style(Style::default().fg(Color::White).bg(Color::DarkGray));
     frame.render_widget(status_bar, chunks[1]);

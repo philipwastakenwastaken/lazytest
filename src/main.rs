@@ -49,6 +49,7 @@ fn main() -> Result<()> {
             Ok(AppEvent::Key(key)) => {
                 if let Some(action) = keys::action_from_key(key) {
                     if matches!(action, keys::Action::Rediscover) {
+                        app.clear_status_message();
                         // Re-discover tests
                         app.output_lines.push("Re-discovering tests...".to_string());
                         if let Ok(count) = bootstrap::rediscover_app(&mut app, &client) {

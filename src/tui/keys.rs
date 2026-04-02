@@ -20,6 +20,8 @@ pub enum Action {
     RunTests,
     /// Re-discover tests from the project.
     Rediscover,
+    /// Copy the current output panel contents to the clipboard.
+    CopyOutput,
     /// Jump to the top of the tree.
     GoTop,
     /// Jump to the bottom of the tree.
@@ -47,6 +49,7 @@ pub fn action_from_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('h') | KeyCode::Left => Some(Action::CollapseOrParent),
         KeyCode::Enter => Some(Action::RunTests),
         KeyCode::Char('r') => Some(Action::Rediscover),
+        KeyCode::Char('y') => Some(Action::CopyOutput),
         KeyCode::Char('g') => Some(Action::GoTop),
         KeyCode::Char('G') => Some(Action::GoBottom),
         KeyCode::PageUp => Some(Action::ScrollOutputUp),
@@ -57,7 +60,7 @@ pub fn action_from_key(key: KeyEvent) -> Option<Action> {
 
 /// Short help text for the status bar.
 pub fn help_text() -> &'static str {
-    "j/k:navigate  Enter:run  Space:expand  h:collapse  r:rediscover  q:quit"
+    "j/k:navigate  Enter:run  y:copy  Space:expand  h:collapse  r:rediscover  q:quit"
 }
 
 #[cfg(test)]
@@ -124,6 +127,10 @@ mod tests {
             action_from_key(key(KeyCode::Char('r'))),
             Some(Action::Rediscover)
         );
+        assert_eq!(
+            action_from_key(key(KeyCode::Char('y'))),
+            Some(Action::CopyOutput)
+        );
     }
 
     #[test]
@@ -146,5 +153,6 @@ mod tests {
     #[test]
     fn help_text_not_empty() {
         assert!(!help_text().is_empty());
+        assert!(help_text().contains("y:copy"));
     }
 }

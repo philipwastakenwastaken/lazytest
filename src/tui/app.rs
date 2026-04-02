@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use crate::domain::test_node::FlatNode;
 use crate::domain::{TestEvent, TestNode, TestStatus};
 use crate::runner::{self, TestRunHandle};
+use crate::tui::clipboard::{Clipboard, SystemClipboard};
 use crate::tui::keys::Action;
 
 /// Starts a test run and returns a stream of [`TestEvent`]s for the app to consume.
@@ -50,8 +51,12 @@ pub struct App {
     pub should_quit: bool,
     /// Path to the test project directory.
     pub project_dir: PathBuf,
+    /// Most recent status-bar notice from a user action.
+    pub status_message: Option<String>,
     /// Starts new test runs for the selected node.
     test_run_starter: Rc<dyn TestRunStarter>,
+    /// Clipboard service used for copying output.
+    clipboard: Rc<dyn Clipboard>,
     /// Join handle for the background test thread.
     test_thread: Option<JoinHandle<()>>,
     /// Receiver for test events from the background runner.
@@ -61,7 +66,12 @@ pub struct App {
 impl App {
     /// Create a new `App` with the given test tree and project directory.
     pub fn new(tree: TestNode, project_dir: PathBuf) -> Self {
-        Self::with_test_run_starter(tree, project_dir, Rc::new(AsyncTestRunStarter))
+        Self::with_services(
+            tree,
+            project_dir,
+            Rc::new(AsyncTestRunStarter),
+            Rc::new(SystemClipboard),
+        )
     }
 
     /// Create a new `App` with a custom test-run starter.
@@ -69,6 +79,21 @@ impl App {
         tree: TestNode,
         project_dir: PathBuf,
         test_run_starter: Rc<dyn TestRunStarter>,
+    ) -> Self {
+        Self::with_services(
+            tree,
+            project_dir,
+            test_run_starter,
+            Rc::new(SystemClipboard),
+        )
+    }
+
+    /// Create a new `App` with custom test-run and clipboard services.
+    pub fn with_services(
+        tree: TestNode,
+        project_dir: PathBuf,
+        test_run_starter: Rc<dyn TestRunStarter>,
+        clipboard: Rc<dyn Clipboard>,
     ) -> Self {
         let expanded = HashSet::new();
         let visible = tree.flatten_visible(&expanded);
@@ -82,7 +107,9 @@ impl App {
             running: false,
             should_quit: false,
             project_dir,
+            status_message: None,
             test_run_starter,
+            clipboard,
             test_thread: None,
             test_rx: None,
         }
@@ -90,6 +117,7 @@ impl App {
 
     /// Dispatch a user action to the appropriate handler.
     pub fn handle_action(&mut self, action: Action) {
+        self.clear_status_message();
         match action {
             Action::Quit => self.should_quit = true,
             Action::MoveUp => self.move_up(),
@@ -97,12 +125,18 @@ impl App {
             Action::ToggleExpand => self.toggle_expand(),
             Action::CollapseOrParent => self.collapse_or_parent(),
             Action::RunTests => self.run_selected(),
+            Action::CopyOutput => self.copy_output(),
             Action::GoTop => self.go_top(),
             Action::GoBottom => self.go_bottom(),
             Action::ScrollOutputUp => self.scroll_output_up(),
             Action::ScrollOutputDown => self.scroll_output_down(),
             Action::Rediscover => {} // handled in main loop
         }
+    }
+
+    /// Clear the current status-bar notice.
+    pub fn clear_status_message(&mut self) {
+        self.status_message = None;
     }
 
     /// Move the cursor up one row.
@@ -219,6 +253,15 @@ impl App {
         }
     }
 
+    /// Serialize the current output panel contents for clipboard use.
+    pub fn output_text(&self) -> Option<String> {
+        if self.output_lines.is_empty() {
+            None
+        } else {
+            Some(self.output_lines.join("\n"))
+        }
+    }
+
     /// Apply a single test event to the app state.
     pub fn apply_test_event(&mut self, event: TestEvent) {
         match event {
@@ -303,6 +346,18 @@ impl App {
         }
     }
 
+    fn copy_output(&mut self) {
+        let Some(output) = self.output_text() else {
+            self.status_message = Some("No output to copy".to_string());
+            return;
+        };
+
+        self.status_message = Some(match self.clipboard.copy_text(&output) {
+            Ok(()) => "Copied output to clipboard".to_string(),
+            Err(err) => format!("Failed to copy output: {err}"),
+        });
+    }
+
     fn set_subtree_status(&mut self, fqn: &str, status: TestStatus) {
         if let Some(subtree) = self.tree.find(fqn) {
             let test_fqns = subtree.get_all_test_fqns(fqn);
@@ -338,7 +393,34 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::path::PathBuf;
+    use std::rc::Rc;
+
+    use crate::tui::clipboard::Clipboard;
+
+    #[derive(Default)]
+    struct RecordingClipboard {
+        copies: RefCell<Vec<String>>,
+        next_error: RefCell<Option<String>>,
+    }
+
+    impl RecordingClipboard {
+        fn fail_next(&self, message: impl Into<String>) {
+            *self.next_error.borrow_mut() = Some(message.into());
+        }
+    }
+
+    impl Clipboard for RecordingClipboard {
+        fn copy_text(&self, text: &str) -> Result<(), String> {
+            if let Some(message) = self.next_error.borrow_mut().take() {
+                return Err(message);
+            }
+
+            self.copies.borrow_mut().push(text.to_string());
+            Ok(())
+        }
+    }
 
     fn test_app() -> App {
         let names = vec![
@@ -349,6 +431,22 @@ mod tests {
         ];
         let tree = TestNode::new(&names);
         App::new(tree, PathBuf::from("/tmp"))
+    }
+
+    fn test_app_with_clipboard(clipboard: Rc<dyn Clipboard>) -> App {
+        let names = vec![
+            "A.B.Test1".to_string(),
+            "A.B.Test2".to_string(),
+            "A.C.Test3".to_string(),
+            "D.Test4".to_string(),
+        ];
+        let tree = TestNode::new(&names);
+        App::with_services(
+            tree,
+            PathBuf::from("/tmp"),
+            Rc::new(AsyncTestRunStarter),
+            clipboard,
+        )
     }
 
     #[test]
@@ -483,5 +581,64 @@ mod tests {
         assert_eq!(app.output_scroll, 10);
         app.scroll_output_up();
         assert_eq!(app.output_scroll, 0);
+    }
+
+    #[test]
+    fn output_text_joins_lines_with_newlines() {
+        let mut app = test_app();
+        app.output_lines = vec![
+            "Running tests: A.B".to_string(),
+            String::new(),
+            "Test run finished.".to_string(),
+        ];
+
+        assert_eq!(
+            app.output_text().as_deref(),
+            Some("Running tests: A.B\n\nTest run finished.")
+        );
+    }
+
+    #[test]
+    fn copy_output_copies_full_output_and_sets_status_message() {
+        let clipboard = Rc::new(RecordingClipboard::default());
+        let mut app = test_app_with_clipboard(clipboard.clone());
+        app.output_lines = vec!["first line".to_string(), "second line".to_string()];
+
+        app.handle_action(Action::CopyOutput);
+
+        let copies = clipboard.copies.borrow();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0], "first line\nsecond line");
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Copied output to clipboard")
+        );
+    }
+
+    #[test]
+    fn copy_output_reports_empty_output() {
+        let clipboard = Rc::new(RecordingClipboard::default());
+        let mut app = test_app_with_clipboard(clipboard.clone());
+
+        app.handle_action(Action::CopyOutput);
+
+        assert!(clipboard.copies.borrow().is_empty());
+        assert_eq!(app.status_message.as_deref(), Some("No output to copy"));
+    }
+
+    #[test]
+    fn copy_output_reports_clipboard_failure() {
+        let clipboard = Rc::new(RecordingClipboard::default());
+        clipboard.fail_next("boom");
+
+        let mut app = test_app_with_clipboard(clipboard);
+        app.output_lines = vec!["failed".to_string()];
+
+        app.handle_action(Action::CopyOutput);
+
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Failed to copy output: boom")
+        );
     }
 }
