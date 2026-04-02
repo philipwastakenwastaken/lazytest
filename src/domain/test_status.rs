@@ -90,7 +90,10 @@ mod tests {
 
     #[test]
     fn aggregate_empty_is_not_run() {
-        assert_eq!(TestStatus::aggregate(std::iter::empty()), TestStatus::NotRun);
+        assert_eq!(
+            TestStatus::aggregate(std::iter::empty()),
+            TestStatus::NotRun
+        );
     }
 
     #[test]

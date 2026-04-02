@@ -13,10 +13,30 @@ use crate::runner::output_parser;
 
 /// A handle to a running test process and its event stream.
 pub struct TestRunHandle {
-    /// The background thread running the test process.
-    pub join_handle: JoinHandle<()>,
+    /// The background thread running the test process, if any.
+    ///
+    /// Tests can construct a handle with only a receiver and no thread.
+    pub join_handle: Option<JoinHandle<()>>,
     /// Receiver for [`TestEvent`]s from the running tests.
     pub receiver: mpsc::Receiver<TestEvent>,
+}
+
+impl TestRunHandle {
+    /// Create a handle for a run driven entirely by an injected receiver.
+    pub fn new(receiver: mpsc::Receiver<TestEvent>) -> Self {
+        Self {
+            join_handle: None,
+            receiver,
+        }
+    }
+
+    /// Create a handle for a background thread and its event receiver.
+    pub fn with_thread(receiver: mpsc::Receiver<TestEvent>, join_handle: JoinHandle<()>) -> Self {
+        Self {
+            join_handle: Some(join_handle),
+            receiver,
+        }
+    }
 }
 
 /// Start a `dotnet test` run in a background thread.
@@ -42,10 +62,7 @@ pub fn run_tests_async(
         let _ = tx.send(TestEvent::Finished);
     });
 
-    Ok(TestRunHandle {
-        join_handle: handle,
-        receiver: rx,
-    })
+    Ok(TestRunHandle::with_thread(rx, handle))
 }
 
 /// Internal: spawn dotnet test and stream output over the channel.

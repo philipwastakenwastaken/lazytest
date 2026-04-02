@@ -3,9 +3,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use lazytest::domain::TestNode;
-use lazytest::runner::discovery::{self, ProjectInfo};
 use lazytest::runner::DotnetClient;
 use lazytest::runner::TestClient;
+use lazytest::runner::discovery::{self, ProjectInfo};
 use lazytest::tui::app::App;
 use lazytest::tui::event::{AppEvent, EventHandler};
 use lazytest::tui::keys;
@@ -13,8 +13,8 @@ use lazytest::tui::keys;
 fn main() -> Result<()> {
     // Discover the test project
     let cwd = std::env::current_dir().context("failed to get current directory")?;
-    let project_info = discovery::discover_project(&cwd)
-        .context("failed to discover test project")?;
+    let project_info =
+        discovery::discover_project(&cwd).context("failed to discover test project")?;
 
     let client = match &project_info {
         ProjectInfo::Project { csproj_path } => {
@@ -26,10 +26,7 @@ fn main() -> Result<()> {
             test_projects,
         } => {
             eprintln!("Discovered solution: {}", path.display());
-            eprintln!(
-                "Found {} test project(s):",
-                test_projects.len()
-            );
+            eprintln!("Found {} test project(s):", test_projects.len());
             for p in test_projects {
                 eprintln!("  • {}", p.display());
             }
@@ -49,8 +46,7 @@ fn main() -> Result<()> {
 
     // Initialize TUI
     lazytest::tui::terminal::install_panic_hook();
-    let mut terminal =
-        lazytest::tui::terminal::init().context("failed to initialize terminal")?;
+    let mut terminal = lazytest::tui::terminal::init().context("failed to initialize terminal")?;
 
     let mut app = App::new(tree, client.run_dir().to_path_buf());
 

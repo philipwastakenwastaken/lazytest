@@ -71,9 +71,9 @@ impl Widget for OutputPanelWidget<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::widgets::Borders;
-    use ratatui::Terminal;
 
     #[test]
     fn renders_without_panic() {

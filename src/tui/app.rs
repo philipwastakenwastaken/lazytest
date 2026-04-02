@@ -5,14 +5,30 @@
 //! currently running test process (if any).
 
 use std::collections::HashSet;
+use std::io;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use crate::domain::test_node::FlatNode;
 use crate::domain::{TestEvent, TestNode, TestStatus};
-use crate::runner::async_runner;
+use crate::runner::{self, TestRunHandle};
 use crate::tui::keys::Action;
+
+/// Starts a test run and returns a stream of [`TestEvent`]s for the app to consume.
+pub trait TestRunStarter {
+    /// Start a new test run for the given project directory and optional filter.
+    fn start(&self, project_dir: PathBuf, filter: Option<String>) -> io::Result<TestRunHandle>;
+}
+
+struct AsyncTestRunStarter;
+
+impl TestRunStarter for AsyncTestRunStarter {
+    fn start(&self, project_dir: PathBuf, filter: Option<String>) -> io::Result<TestRunHandle> {
+        runner::async_runner::run_tests_async(project_dir, filter)
+    }
+}
 
 /// The main application state.
 pub struct App {
@@ -34,6 +50,8 @@ pub struct App {
     pub should_quit: bool,
     /// Path to the test project directory.
     pub project_dir: PathBuf,
+    /// Starts new test runs for the selected node.
+    test_run_starter: Rc<dyn TestRunStarter>,
     /// Join handle for the background test thread.
     test_thread: Option<JoinHandle<()>>,
     /// Receiver for test events from the background runner.
@@ -43,6 +61,15 @@ pub struct App {
 impl App {
     /// Create a new `App` with the given test tree and project directory.
     pub fn new(tree: TestNode, project_dir: PathBuf) -> Self {
+        Self::with_test_run_starter(tree, project_dir, Rc::new(AsyncTestRunStarter))
+    }
+
+    /// Create a new `App` with a custom test-run starter.
+    pub fn with_test_run_starter(
+        tree: TestNode,
+        project_dir: PathBuf,
+        test_run_starter: Rc<dyn TestRunStarter>,
+    ) -> Self {
         let expanded = HashSet::new();
         let visible = tree.flatten_visible(&expanded);
         Self {
@@ -55,6 +82,7 @@ impl App {
             running: false,
             should_quit: false,
             project_dir,
+            test_run_starter,
             test_thread: None,
             test_rx: None,
         }
@@ -111,7 +139,8 @@ impl App {
                 if self.expanded.contains(&fqn) {
                     // Also remove any child expansions
                     let prefix = format!("{fqn}.");
-                    self.expanded.retain(|k| k != &fqn && !k.starts_with(&prefix));
+                    self.expanded
+                        .retain(|k| k != &fqn && !k.starts_with(&prefix));
                 } else {
                     self.expanded.insert(fqn);
                 }
@@ -127,7 +156,8 @@ impl App {
                 // Collapse this node
                 let fqn = node.fqn.clone();
                 let prefix = format!("{fqn}.");
-                self.expanded.retain(|k| k != &fqn && !k.starts_with(&prefix));
+                self.expanded
+                    .retain(|k| k != &fqn && !k.starts_with(&prefix));
                 self.refresh_visible();
             } else {
                 // Move to parent: find the last `.` in the FQN
@@ -156,15 +186,6 @@ impl App {
         let fqn = node.fqn.clone();
         let is_leaf = node.is_leaf;
 
-        // Set all tests under this node to Running
-        if let Some(subtree) = self.tree.find(&fqn) {
-            let test_fqns = subtree.get_all_test_fqns(&fqn);
-            for test_fqn in &test_fqns {
-                self.tree.set_status(test_fqn, TestStatus::Running);
-            }
-        }
-        self.refresh_visible();
-
         // Build the filter string for dotnet test
         let filter = if is_leaf {
             Some(format!("FullyQualifiedName={fqn}"))
@@ -172,82 +193,93 @@ impl App {
             Some(format!("FullyQualifiedName~{fqn}"))
         };
 
-        self.output_lines.clear();
-        self.output_scroll = 0;
-        self.output_lines
-            .push(format!("Running tests: {fqn}"));
-        self.output_lines.push(String::new());
-
-        match async_runner::run_tests_async(self.project_dir.clone(), filter) {
+        match self
+            .test_run_starter
+            .start(self.project_dir.clone(), filter)
+        {
             Ok(handle) => {
+                self.set_subtree_status(&fqn, TestStatus::Running);
+                self.refresh_visible();
+
+                self.output_lines.clear();
+                self.output_scroll = 0;
+                self.output_lines.push(format!("Running tests: {fqn}"));
+                self.output_lines.push(String::new());
+
                 self.test_rx = Some(handle.receiver);
-                self.test_thread = Some(handle.join_handle);
+                self.test_thread = handle.join_handle;
                 self.running = true;
             }
             Err(e) => {
+                self.output_lines.clear();
                 self.output_lines
-                    .push(format!("Failed to start tests: {e}"));
+                    .push(format!("Failed to start tests for {fqn}: {e}"));
+                self.output_scroll = self.output_lines.len().saturating_sub(1);
+            }
+        }
+    }
+
+    /// Apply a single test event to the app state.
+    pub fn apply_test_event(&mut self, event: TestEvent) {
+        match event {
+            TestEvent::OutputLine(line) => {
+                self.output_lines.push(line);
+                self.output_scroll = self.output_lines.len().saturating_sub(1);
+            }
+            TestEvent::TestResult {
+                fqn,
+                passed,
+                duration_ms,
+            } => {
+                let status = if passed {
+                    TestStatus::Passed
+                } else {
+                    TestStatus::Failed
+                };
+                self.tree.set_status(&fqn, status);
+                self.refresh_visible();
+
+                let icon = status.icon();
+                self.output_lines
+                    .push(format!("  {icon} {fqn} ({duration_ms}ms)"));
+                self.output_scroll = self.output_lines.len().saturating_sub(1);
+            }
+            TestEvent::Finished => {
+                self.running = false;
+                self.test_thread = None;
+                self.output_lines.push(String::new());
+                self.output_lines.push("Test run finished.".to_string());
+                self.output_scroll = self.output_lines.len().saturating_sub(1);
+                self.refresh_visible();
             }
         }
     }
 
     /// Poll for test events from the background runner (non-blocking).
     pub fn poll_test_events(&mut self) {
-        let Some(rx) = self.test_rx.take() else { return };
-
-        // Drain all available events
-        let mut finished = false;
-        let mut disconnected = false;
+        let Some(rx) = self.test_rx.take() else {
+            return;
+        };
 
         loop {
             match rx.try_recv() {
-                Ok(TestEvent::OutputLine(line)) => {
-                    self.output_lines.push(line);
-                    self.output_scroll = self.output_lines.len().saturating_sub(1);
+                Ok(event) => {
+                    let finished = matches!(event, TestEvent::Finished);
+                    self.apply_test_event(event);
+                    if finished {
+                        return;
+                    }
                 }
-                Ok(TestEvent::TestResult {
-                    fqn,
-                    passed,
-                    duration_ms,
-                }) => {
-                    let status = if passed {
-                        TestStatus::Passed
-                    } else {
-                        TestStatus::Failed
-                    };
-                    self.tree.set_status(&fqn, status);
-                    self.refresh_visible();
-
-                    let icon = status.icon();
-                    self.output_lines
-                        .push(format!("  {icon} {fqn} ({duration_ms}ms)"));
-                    self.output_scroll = self.output_lines.len().saturating_sub(1);
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.test_rx = Some(rx);
+                    return;
                 }
-                Ok(TestEvent::Finished) => {
-                    finished = true;
-                    break;
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    break;
+                    self.running = false;
+                    self.test_thread = None;
+                    return;
                 }
             }
-        }
-
-        if finished {
-            self.running = false;
-            self.test_thread = None;
-            self.output_lines.push(String::new());
-            self.output_lines.push("Test run finished.".to_string());
-            self.output_scroll = self.output_lines.len().saturating_sub(1);
-            self.refresh_visible();
-        } else if disconnected {
-            self.running = false;
-            self.test_thread = None;
-        } else {
-            // Put the receiver back — still receiving events
-            self.test_rx = Some(rx);
         }
     }
 
@@ -268,6 +300,15 @@ impl App {
         // Clamp cursor
         if !self.visible.is_empty() && self.cursor >= self.visible.len() {
             self.cursor = self.visible.len() - 1;
+        }
+    }
+
+    fn set_subtree_status(&mut self, fqn: &str, status: TestStatus) {
+        if let Some(subtree) = self.tree.find(fqn) {
+            let test_fqns = subtree.get_all_test_fqns(fqn);
+            for test_fqn in &test_fqns {
+                self.tree.set_status(test_fqn, status);
+            }
         }
     }
 

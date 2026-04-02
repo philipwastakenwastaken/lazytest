@@ -105,9 +105,9 @@ fn status_color(status: TestStatus) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::widgets::Borders;
-    use ratatui::Terminal;
 
     fn sample_nodes() -> Vec<FlatNode> {
         vec![

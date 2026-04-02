@@ -30,11 +30,7 @@ pub fn init() -> io::Result<AppTerminal> {
 /// and disable mouse capture.
 pub fn restore() -> io::Result<()> {
     disable_raw_mode()?;
-    execute!(
-        io::stdout(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    )?;
+    execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture)?;
     Ok(())
 }
 

@@ -32,29 +32,31 @@ impl EventHandler {
     pub fn new(tick_rate: Duration) -> Self {
         let (tx, rx) = mpsc::channel();
 
-        let handle = thread::spawn(move || loop {
-            // Poll with the tick rate as timeout
-            if event::poll(tick_rate).unwrap_or(false) {
-                match event::read() {
-                    Ok(CtEvent::Key(key)) => {
-                        // Only send key press events (not release/repeat)
-                        if key.kind == KeyEventKind::Press {
-                            if tx.send(AppEvent::Key(key)).is_err() {
+        let handle = thread::spawn(move || {
+            loop {
+                // Poll with the tick rate as timeout
+                if event::poll(tick_rate).unwrap_or(false) {
+                    match event::read() {
+                        Ok(CtEvent::Key(key)) => {
+                            // Only send key press events (not release/repeat)
+                            if key.kind == KeyEventKind::Press {
+                                if tx.send(AppEvent::Key(key)).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        Ok(CtEvent::Resize(w, h)) => {
+                            if tx.send(AppEvent::Resize(w, h)).is_err() {
                                 return;
                             }
                         }
+                        _ => {}
                     }
-                    Ok(CtEvent::Resize(w, h)) => {
-                        if tx.send(AppEvent::Resize(w, h)).is_err() {
-                            return;
-                        }
+                } else {
+                    // Timeout → send a tick
+                    if tx.send(AppEvent::Tick).is_err() {
+                        return;
                     }
-                    _ => {}
-                }
-            } else {
-                // Timeout → send a tick
-                if tx.send(AppEvent::Tick).is_err() {
-                    return;
                 }
             }
         });

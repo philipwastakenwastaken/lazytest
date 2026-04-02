@@ -198,6 +198,26 @@ impl TestNode {
         }
     }
 
+    fn child_tail<'a>(child_key: &str, fqn: &'a str) -> Option<Option<&'a str>> {
+        if fqn == child_key {
+            Some(None)
+        } else {
+            fqn.strip_prefix(child_key)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .map(Some)
+        }
+    }
+
+    fn matching_child_key<'a>(
+        children: impl Iterator<Item = &'a String>,
+        fqn: &str,
+    ) -> Option<&'a str> {
+        children
+            .filter(|key| Self::child_tail(key, fqn).is_some())
+            .max_by_key(|key| key.len())
+            .map(String::as_str)
+    }
+
     /// Update the status of a leaf test identified by its FQN.
     ///
     /// Returns `true` if the test was found and updated, `false` otherwise.
@@ -213,25 +233,25 @@ impl TestNode {
                 false
             }
             TestNode::Namespace(children) => {
-                let param_start = fqn.find('(').unwrap_or(fqn.len());
+                let Some(child_key) =
+                    Self::matching_child_key(children.keys(), fqn).map(str::to_owned)
+                else {
+                    return false;
+                };
 
-                if let Some(dot_pos) = fqn[..param_start].find('.') {
-                    let head = &fqn[..dot_pos];
-                    let tail = &fqn[dot_pos + 1..];
-
-                    if let Some(child) = children.get_mut(head) {
-                        return child.set_status(tail, status);
-                    }
-                } else {
-                    // Leaf name (no dot)
-                    if let Some(child) = children.get_mut(fqn) {
-                        if let TestNode::Test(s) = child {
+                match Self::child_tail(&child_key, fqn).expect("matched child key must split") {
+                    Some(tail) => children
+                        .get_mut(&child_key)
+                        .is_some_and(|child| child.set_status(tail, status)),
+                    None => {
+                        if let Some(TestNode::Test(s)) = children.get_mut(&child_key) {
                             *s = status;
-                            return true;
+                            true
+                        } else {
+                            false
                         }
                     }
                 }
-                false
             }
         }
     }
@@ -257,13 +277,11 @@ impl TestNode {
         match self {
             TestNode::Test(_) => None,
             TestNode::Namespace(children) => {
-                let param_start = fqn.find('(').unwrap_or(fqn.len());
-                if let Some(dot_pos) = fqn[..param_start].find('.') {
-                    let head = &fqn[..dot_pos];
-                    let tail = &fqn[dot_pos + 1..];
-                    children.get(head)?.find(tail)
-                } else {
-                    children.get(fqn)
+                let child_key = Self::matching_child_key(children.keys(), fqn)?;
+                let child = children.get(child_key)?;
+                match Self::child_tail(child_key, fqn).expect("matched child key must split") {
+                    Some(tail) => child.find(tail),
+                    None => Some(child),
                 }
             }
         }
@@ -352,6 +370,32 @@ mod tests {
     }
 
     #[test]
+    fn find_handles_compressed_full_paths() {
+        let names = vec!["A.C.Test3".to_string(), "D.Test4".to_string()];
+        let tree = TestNode::new(&names).compress();
+
+        assert!(matches!(tree.find("A.C.Test3"), Some(TestNode::Test(_))));
+        assert!(matches!(tree.find("D.Test4"), Some(TestNode::Test(_))));
+    }
+
+    #[test]
+    fn set_status_handles_compressed_full_paths() {
+        let names = vec!["A.C.Test3".to_string(), "D.Test4".to_string()];
+        let mut tree = TestNode::new(&names).compress();
+
+        assert!(tree.set_status("A.C.Test3", TestStatus::Passed));
+        assert!(tree.set_status("D.Test4", TestStatus::Failed));
+        assert_eq!(
+            tree.find("A.C.Test3").unwrap().aggregate_status(),
+            TestStatus::Passed
+        );
+        assert_eq!(
+            tree.find("D.Test4").unwrap().aggregate_status(),
+            TestStatus::Failed
+        );
+    }
+
+    #[test]
     fn flatten_visible_collapsed() {
         let tree = sample_tree();
         let expanded = HashSet::new();
@@ -399,10 +443,7 @@ mod tests {
         let tree = sample_tree();
         let mut fqns = tree.get_all_test_fqns("");
         fqns.sort();
-        assert_eq!(
-            fqns,
-            vec!["A.B.Test1", "A.B.Test2", "A.C.Test3", "D.Test4"]
-        );
+        assert_eq!(fqns, vec!["A.B.Test1", "A.B.Test2", "A.C.Test3", "D.Test4"]);
     }
 
     #[test]
@@ -443,7 +484,10 @@ mod tests {
         tree.set_status("A.B.Test1", TestStatus::Passed);
         tree.set_status("A.B.Test2", TestStatus::Failed);
         // The A.B namespace should be Failed (worst)
-        assert_eq!(tree.find("A.B").unwrap().aggregate_status(), TestStatus::Failed);
+        assert_eq!(
+            tree.find("A.B").unwrap().aggregate_status(),
+            TestStatus::Failed
+        );
         // Root should also be Failed
         assert_eq!(tree.aggregate_status(), TestStatus::Failed);
     }

@@ -189,9 +189,11 @@ EndProject
         {
             assert_eq!(path, sln_path);
             assert_eq!(test_projects.len(), 1);
-            assert!(test_projects[0]
-                .to_string_lossy()
-                .contains("MyApp.Test.csproj"));
+            assert!(
+                test_projects[0]
+                    .to_string_lossy()
+                    .contains("MyApp.Test.csproj")
+            );
         } else {
             panic!("expected Solution variant");
         }
@@ -246,13 +248,13 @@ EndProject
         fs::write(&test_csproj, "<Project/>").unwrap();
 
         let result = discover_project(dir.path()).unwrap();
-        if let ProjectInfo::Solution {
-            test_projects, ..
-        } = result
-        {
+        if let ProjectInfo::Solution { test_projects, .. } = result {
             assert_eq!(test_projects.len(), 1);
             // The path should resolve to the real file, not contain backslashes
-            assert!(test_projects[0].exists(), "normalized path should exist on disk");
+            assert!(
+                test_projects[0].exists(),
+                "normalized path should exist on disk"
+            );
             assert!(
                 !test_projects[0].to_string_lossy().contains('\\'),
                 "path should not contain backslashes: {}",
@@ -281,10 +283,7 @@ EndProject
         fs::write(&test_csproj, "<Project/>").unwrap();
 
         let result = discover_project(dir.path()).unwrap();
-        if let ProjectInfo::Solution {
-            test_projects, ..
-        } = result
-        {
+        if let ProjectInfo::Solution { test_projects, .. } = result {
             assert_eq!(test_projects.len(), 1);
             assert!(test_projects[0].exists());
         } else {
@@ -317,10 +316,7 @@ EndProject
         }
 
         let result = discover_project(dir.path()).unwrap();
-        if let ProjectInfo::Solution {
-            test_projects, ..
-        } = result
-        {
+        if let ProjectInfo::Solution { test_projects, .. } = result {
             assert_eq!(test_projects.len(), 3);
             for proj in &test_projects {
                 assert!(proj.exists(), "project should exist: {}", proj.display());
