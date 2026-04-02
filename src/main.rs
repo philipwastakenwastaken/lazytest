@@ -4,14 +4,16 @@ use anyhow::{Context, Result};
 
 use lazytest::runner::discovery::ProjectInfo;
 use lazytest::tui::app::App;
-use lazytest::tui::bootstrap::{self, DefaultBootstrapDeps};
+use lazytest::tui::bootstrap::{self, DefaultBootstrapDeps, StderrStartupReporter};
 use lazytest::tui::event::{AppEvent, EventHandler};
 use lazytest::tui::keys;
 
 fn main() -> Result<()> {
     let cwd = std::env::current_dir().context("failed to get current directory")?;
+    let startup_reporter = StderrStartupReporter;
     let bootstrapped =
-        bootstrap::bootstrap_app(&cwd, &DefaultBootstrapDeps).context("failed to bootstrap app")?;
+        bootstrap::bootstrap_app_with_reporter(&cwd, &DefaultBootstrapDeps, &startup_reporter)
+            .context("failed to bootstrap app")?;
 
     match &bootstrapped.project_info {
         ProjectInfo::Project { csproj_path } => {

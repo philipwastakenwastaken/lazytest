@@ -4,14 +4,66 @@
 //! client selection, test discovery, and root-expansion behavior into a small
 //! module that can be integration-tested without a real terminal or `dotnet`.
 
+use std::fmt;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::domain::TestNode;
-use crate::error::Result;
+use crate::error::{LazyTestError, Result};
 use crate::runner::discovery::{self, ProjectInfo};
 use crate::runner::{DotnetClient, TestClient};
 
 use super::app::App;
+
+/// Observable milestones during startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupStage {
+    /// The application is locating the project or solution to load.
+    DiscoveringProject,
+    /// The application is discovering tests from the selected project.
+    DiscoveringTests,
+    /// Startup completed successfully and the initial tree is ready.
+    Ready { test_count: usize },
+    /// Startup failed before the UI was ready.
+    Failed { message: String },
+}
+
+impl fmt::Display for StartupStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StartupStage::DiscoveringProject => write!(f, "Starting up: discovering project..."),
+            StartupStage::DiscoveringTests => write!(f, "Starting up: discovering tests..."),
+            StartupStage::Ready { test_count } => {
+                write!(f, "Startup complete: found {test_count} tests.")
+            }
+            StartupStage::Failed { message } => write!(f, "Startup failed: {message}"),
+        }
+    }
+}
+
+/// Reports observable startup milestones.
+pub trait StartupReporter {
+    /// Report a startup milestone.
+    fn report(&self, stage: StartupStage);
+}
+
+/// Ignores startup milestones.
+pub struct SilentStartupReporter;
+
+impl StartupReporter for SilentStartupReporter {
+    fn report(&self, _stage: StartupStage) {}
+}
+
+/// Writes startup milestones to stderr and flushes each line.
+pub struct StderrStartupReporter;
+
+impl StartupReporter for StderrStartupReporter {
+    fn report(&self, stage: StartupStage) {
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(stderr, "{stage}");
+        let _ = stderr.flush();
+    }
+}
 
 /// A test client that can also report the directory used for test execution.
 pub trait BootstrapClient: TestClient {
@@ -73,7 +125,21 @@ pub struct BootstrappedApp<C: BootstrapClient> {
 
 /// Discover the current project, create the appropriate client, and build the initial app.
 pub fn bootstrap_app<D: BootstrapDeps>(cwd: &Path, deps: &D) -> Result<BootstrappedApp<D::Client>> {
-    let project_info = deps.discover_project(cwd)?;
+    let reporter = SilentStartupReporter;
+    bootstrap_app_with_reporter(cwd, deps, &reporter)
+}
+
+/// Discover the current project, create the appropriate client, and report
+/// visible startup milestones before each blocking step.
+pub fn bootstrap_app_with_reporter<D: BootstrapDeps>(
+    cwd: &Path,
+    deps: &D,
+    reporter: &dyn StartupReporter,
+) -> Result<BootstrappedApp<D::Client>> {
+    reporter.report(StartupStage::DiscoveringProject);
+    let project_info = deps
+        .discover_project(cwd)
+        .inspect_err(|err| report_startup_failure(reporter, err))?;
     let client = match &project_info {
         ProjectInfo::Project { csproj_path } => deps.client_from_project(csproj_path),
         ProjectInfo::Solution {
@@ -82,8 +148,12 @@ pub fn bootstrap_app<D: BootstrapDeps>(cwd: &Path, deps: &D) -> Result<Bootstrap
         } => deps.client_from_solution(path, test_projects),
     };
 
-    let test_names = client.discover_tests()?;
+    reporter.report(StartupStage::DiscoveringTests);
+    let test_names = client
+        .discover_tests()
+        .inspect_err(|err| report_startup_failure(reporter, err))?;
     let test_count = test_names.len();
+    reporter.report(StartupStage::Ready { test_count });
     let app = app_from_test_names(client.run_dir().to_path_buf(), &test_names);
 
     Ok(BootstrappedApp {
@@ -125,4 +195,10 @@ fn expand_root_namespaces(app: &mut App) {
         .collect();
     app.expanded.extend(root_namespaces);
     app.refresh_visible();
+}
+
+fn report_startup_failure(reporter: &dyn StartupReporter, err: &LazyTestError) {
+    reporter.report(StartupStage::Failed {
+        message: err.to_string(),
+    });
 }
