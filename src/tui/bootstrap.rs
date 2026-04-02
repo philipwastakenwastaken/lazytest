@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::domain::TestNode;
 use crate::error::{LazyTestError, Result};
 use crate::runner::discovery::{self, ProjectInfo};
+use crate::runner::dotnet::{DiscoveryReporter, DiscoveryStage, OutputStream};
 use crate::runner::{DotnetClient, TestClient};
 
 use super::app::App;
@@ -22,6 +23,19 @@ pub enum StartupStage {
     DiscoveringProject,
     /// The application is discovering tests from the selected project.
     DiscoveringTests,
+    /// The application is restoring packages before test discovery.
+    RestoringTests,
+    /// The application is building the project before test discovery.
+    BuildingTests,
+    /// A streamed build output line surfaced before startup completes.
+    BuildOutputLine {
+        /// Which stream produced the line.
+        stream: OutputStream,
+        /// The raw build output line.
+        line: String,
+    },
+    /// The application is listing tests from a specific DLL.
+    ListingTests { dll_path: PathBuf },
     /// Startup completed successfully and the initial tree is ready.
     Ready { test_count: usize },
     /// Startup failed before the UI was ready.
@@ -33,6 +47,19 @@ impl fmt::Display for StartupStage {
         match self {
             StartupStage::DiscoveringProject => write!(f, "Starting up: discovering project..."),
             StartupStage::DiscoveringTests => write!(f, "Starting up: discovering tests..."),
+            StartupStage::RestoringTests => write!(f, "Starting up: restoring test project..."),
+            StartupStage::BuildingTests => write!(f, "Starting up: building test project..."),
+            StartupStage::BuildOutputLine { stream, line } => match stream {
+                OutputStream::Stdout => write!(f, "build stdout: {line}"),
+                OutputStream::Stderr => write!(f, "build stderr: {line}"),
+            },
+            StartupStage::ListingTests { dll_path } => {
+                write!(
+                    f,
+                    "Starting up: listing tests from {}...",
+                    dll_path.display()
+                )
+            }
             StartupStage::Ready { test_count } => {
                 write!(f, "Startup complete: found {test_count} tests.")
             }
@@ -69,11 +96,27 @@ impl StartupReporter for StderrStartupReporter {
 pub trait BootstrapClient: TestClient {
     /// Directory used for `dotnet test` execution.
     fn run_dir(&self) -> &Path;
+
+    /// Discover tests while optionally reporting deeper runner phases.
+    fn discover_tests_with_reporter(
+        &self,
+        reporter: &dyn DiscoveryReporter,
+    ) -> Result<Vec<String>> {
+        let _ = reporter;
+        self.discover_tests()
+    }
 }
 
 impl BootstrapClient for DotnetClient {
     fn run_dir(&self) -> &Path {
         self.run_dir()
+    }
+
+    fn discover_tests_with_reporter(
+        &self,
+        reporter: &dyn DiscoveryReporter,
+    ) -> Result<Vec<String>> {
+        DotnetClient::discover_tests_with_reporter(self, reporter)
     }
 }
 
@@ -136,6 +179,7 @@ pub fn bootstrap_app_with_reporter<D: BootstrapDeps>(
     deps: &D,
     reporter: &dyn StartupReporter,
 ) -> Result<BootstrappedApp<D::Client>> {
+    let discovery_reporter = StartupDiscoveryReporter { startup: reporter };
     reporter.report(StartupStage::DiscoveringProject);
     let project_info = deps
         .discover_project(cwd)
@@ -150,7 +194,7 @@ pub fn bootstrap_app_with_reporter<D: BootstrapDeps>(
 
     reporter.report(StartupStage::DiscoveringTests);
     let test_names = client
-        .discover_tests()
+        .discover_tests_with_reporter(&discovery_reporter)
         .inspect_err(|err| report_startup_failure(reporter, err))?;
     let test_count = test_names.len();
     reporter.report(StartupStage::Ready { test_count });
@@ -201,4 +245,25 @@ fn report_startup_failure(reporter: &dyn StartupReporter, err: &LazyTestError) {
     reporter.report(StartupStage::Failed {
         message: err.to_string(),
     });
+}
+
+struct StartupDiscoveryReporter<'a> {
+    startup: &'a dyn StartupReporter,
+}
+
+impl DiscoveryReporter for StartupDiscoveryReporter<'_> {
+    fn report(&self, stage: DiscoveryStage) {
+        match stage {
+            DiscoveryStage::Restoring => self.startup.report(StartupStage::RestoringTests),
+            DiscoveryStage::Building => self.startup.report(StartupStage::BuildingTests),
+            DiscoveryStage::OutputLine { step, stream, line } if step == "build" => self
+                .startup
+                .report(StartupStage::BuildOutputLine { stream, line }),
+            DiscoveryStage::ListingTests { dll_path } => {
+                self.startup.report(StartupStage::ListingTests { dll_path })
+            }
+            DiscoveryStage::Finished { .. } | DiscoveryStage::Failed { .. } => {}
+            DiscoveryStage::OutputLine { .. } => {}
+        }
+    }
 }
