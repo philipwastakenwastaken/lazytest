@@ -72,7 +72,7 @@ impl Widget for TestTreeWidget<'_> {
                     Span::raw(indent),
                     Span::raw(format!("{arrow} ")),
                     Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
-                    Span::raw(&node.name),
+                    Span::styled(node.name.as_str(), Style::default().fg(icon_color)),
                 ];
 
                 let style = if i == self.cursor {
