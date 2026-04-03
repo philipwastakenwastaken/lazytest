@@ -16,7 +16,7 @@ use crate::domain::{TestEvent, TestNode, TestStatus};
 use crate::runner::launcher::DotnetLauncher;
 use crate::runner::{self, TestRunHandle};
 use crate::tui::clipboard::{Clipboard, SystemClipboard};
-use crate::tui::keys::Action;
+use crate::tui::keys::{Action, PopupAction};
 
 /// Starts a test run and returns a stream of [`TestEvent`]s for the app to consume.
 pub trait TestRunStarter {
@@ -68,6 +68,10 @@ pub struct App {
     pub project_dir: PathBuf,
     /// Most recent status-bar notice from a user action.
     pub status_message: Option<String>,
+    /// Shell commands executed by the dotnet client (displayed in the command log panel).
+    pub command_log: Vec<String>,
+    /// Whether the copy popup is currently visible.
+    pub show_copy_popup: bool,
     /// Starts new test runs for the selected node.
     test_run_starter: Rc<dyn TestRunStarter>,
     /// Clipboard service used for copying output.
@@ -139,6 +143,8 @@ impl App {
             should_quit: false,
             project_dir,
             status_message: None,
+            command_log: Vec::new(),
+            show_copy_popup: false,
             test_run_starter,
             clipboard,
             test_thread: None,
@@ -157,7 +163,7 @@ impl App {
             Action::ToggleExpand => self.toggle_expand(),
             Action::CollapseOrParent => self.collapse_or_parent(),
             Action::RunTests => self.run_selected(),
-            Action::CopyOutput => self.copy_output(),
+            Action::OpenCopyPopup => self.open_copy_popup(),
             Action::GoTop => self.go_top(),
             Action::GoBottom => self.go_bottom(),
             Action::ScrollOutputUp => self.scroll_output_up(),
@@ -320,6 +326,9 @@ impl App {
                     .push(format!("  {icon} {fqn} ({duration_ms}ms)"));
                 self.output_scroll = self.output_lines.len().saturating_sub(1);
             }
+            TestEvent::CommandLog(cmd) => {
+                self.command_log.push(cmd);
+            }
             TestEvent::Finished => {
                 self.reset_stale_running();
                 self.running = false;
@@ -392,6 +401,37 @@ impl App {
             Ok(()) => "Copied output to clipboard".to_string(),
             Err(err) => format!("Failed to copy output: {err}"),
         });
+    }
+
+    fn open_copy_popup(&mut self) {
+        self.show_copy_popup = true;
+    }
+
+    /// Return the FQN of the currently selected node, if any.
+    pub fn selected_node_text(&self) -> Option<String> {
+        self.visible.get(self.cursor).map(|node| node.fqn.clone())
+    }
+
+    fn copy_selected_node(&mut self) {
+        let Some(fqn) = self.selected_node_text() else {
+            self.status_message = Some("No node selected".to_string());
+            return;
+        };
+
+        self.status_message = Some(match self.clipboard.copy_text(&fqn) {
+            Ok(()) => format!("Copied \"{fqn}\" to clipboard"),
+            Err(err) => format!("Failed to copy: {err}"),
+        });
+    }
+
+    /// Handle a key press inside the copy popup.
+    pub fn handle_popup_action(&mut self, action: PopupAction) {
+        self.show_copy_popup = false;
+        match action {
+            PopupAction::CopyOutput => self.copy_output(),
+            PopupAction::CopySelectedNode => self.copy_selected_node(),
+            PopupAction::Dismiss => {}
+        }
     }
 
     fn set_subtree_status(&mut self, fqn: &str, status: TestStatus) {
@@ -656,13 +696,31 @@ mod tests {
     }
 
     #[test]
-    fn copy_output_copies_full_output_and_sets_status_message() {
+    fn open_copy_popup_sets_flag() {
+        let mut app = test_app();
+        assert!(!app.show_copy_popup);
+        app.handle_action(Action::OpenCopyPopup);
+        assert!(app.show_copy_popup);
+    }
+
+    #[test]
+    fn popup_dismiss_closes_popup() {
+        let mut app = test_app();
+        app.show_copy_popup = true;
+        app.handle_popup_action(PopupAction::Dismiss);
+        assert!(!app.show_copy_popup);
+    }
+
+    #[test]
+    fn popup_copy_output_copies_and_closes() {
         let clipboard = Rc::new(RecordingClipboard::default());
         let mut app = test_app_with_clipboard(clipboard.clone());
         app.output_lines = vec!["first line".to_string(), "second line".to_string()];
+        app.show_copy_popup = true;
 
-        app.handle_action(Action::CopyOutput);
+        app.handle_popup_action(PopupAction::CopyOutput);
 
+        assert!(!app.show_copy_popup);
         let copies = clipboard.copies.borrow();
         assert_eq!(copies.len(), 1);
         assert_eq!(copies[0], "first line\nsecond line");
@@ -673,29 +731,51 @@ mod tests {
     }
 
     #[test]
-    fn copy_output_reports_empty_output() {
+    fn popup_copy_output_reports_empty() {
         let clipboard = Rc::new(RecordingClipboard::default());
         let mut app = test_app_with_clipboard(clipboard.clone());
 
-        app.handle_action(Action::CopyOutput);
+        app.handle_popup_action(PopupAction::CopyOutput);
 
         assert!(clipboard.copies.borrow().is_empty());
         assert_eq!(app.status_message.as_deref(), Some("No output to copy"));
     }
 
     #[test]
-    fn copy_output_reports_clipboard_failure() {
+    fn popup_copy_output_reports_clipboard_failure() {
         let clipboard = Rc::new(RecordingClipboard::default());
         clipboard.fail_next("boom");
 
         let mut app = test_app_with_clipboard(clipboard);
         app.output_lines = vec!["failed".to_string()];
 
-        app.handle_action(Action::CopyOutput);
+        app.handle_popup_action(PopupAction::CopyOutput);
 
         assert_eq!(
             app.status_message.as_deref(),
             Some("Failed to copy output: boom")
         );
+    }
+
+    #[test]
+    fn popup_copy_selected_node() {
+        let clipboard = Rc::new(RecordingClipboard::default());
+        let mut app = test_app_with_clipboard(clipboard.clone());
+        // cursor is at 0, which is the first visible node ("A")
+        app.show_copy_popup = true;
+
+        app.handle_popup_action(PopupAction::CopySelectedNode);
+
+        assert!(!app.show_copy_popup);
+        let copies = clipboard.copies.borrow();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0], "A");
+        assert!(app.status_message.as_deref().unwrap().contains("Copied"));
+    }
+
+    #[test]
+    fn selected_node_text_returns_fqn() {
+        let app = test_app();
+        assert_eq!(app.selected_node_text().as_deref(), Some("A"));
     }
 }

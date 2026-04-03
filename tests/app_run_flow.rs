@@ -230,7 +230,9 @@ fn copy_output_uses_the_full_current_output_buffer() {
     starter.send(TestEvent::Finished);
     app.poll_test_events();
 
-    app.handle_action(Action::CopyOutput);
+    app.handle_action(Action::OpenCopyPopup);
+    assert!(app.show_copy_popup);
+    app.handle_popup_action(lazytest::tui::keys::PopupAction::CopyOutput);
 
     let expected_output = [
         "Running tests: A.B",
@@ -258,7 +260,7 @@ fn copy_output_failure_keeps_output_visible_and_reports_error() {
     let mut app = test_app_with_clipboard(starter, clipboard);
     app.output_lines = vec!["failure details".to_string()];
 
-    app.handle_action(Action::CopyOutput);
+    app.handle_popup_action(lazytest::tui::keys::PopupAction::CopyOutput);
 
     assert_eq!(app.output_lines, vec!["failure details".to_string()]);
     assert_eq!(

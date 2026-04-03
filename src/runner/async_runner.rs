@@ -4,7 +4,8 @@
 //! to the TUI event loop via a channel.
 
 use std::io::{BufRead, BufReader};
-use std::process::Stdio;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
@@ -86,6 +87,10 @@ fn run_and_stream(
         cmd.arg("--filter").arg(f);
     }
 
+    // Log the command being run
+    let cmd_display = format_command(&cmd);
+    let _ = tx.send(TestEvent::CommandLog(cmd_display));
+
     let mut child = cmd.spawn()?;
 
     // Read stdout in a separate thread
@@ -130,4 +135,31 @@ fn run_and_stream(
 
     child.wait()?;
     Ok(())
+}
+
+/// Format a `Command` as a human-readable shell string for the command log.
+/// Uses just the binary name (e.g. `dotnet`) instead of the full path.
+fn format_command(cmd: &Command) -> String {
+    let program_os = cmd.get_program();
+    let program = Path::new(program_os)
+        .file_name()
+        .unwrap_or(program_os)
+        .to_string_lossy();
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|a| {
+            let s = a.to_string_lossy();
+            if s.contains(' ') {
+                format!("\"{s}\"")
+            } else {
+                s.into_owned()
+            }
+        })
+        .collect();
+
+    if args.is_empty() {
+        format!("$ {program}")
+    } else {
+        format!("$ {program} {}", args.join(" "))
+    }
 }

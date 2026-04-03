@@ -4,6 +4,7 @@
 //! client selection, test discovery, and root-expansion behavior into a small
 //! module that can be integration-tested without a real terminal or `dotnet`.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -189,7 +190,7 @@ pub fn bootstrap_app_with_reporter<D: BootstrapDeps>(
     deps: &D,
     reporter: &dyn StartupReporter,
 ) -> Result<BootstrappedApp<D::Client>> {
-    let discovery_reporter = StartupDiscoveryReporter { startup: reporter };
+    let discovery_reporter = StartupDiscoveryReporter::new(reporter);
     reporter.report(StartupStage::DiscoveringProject);
     let project_info = deps
         .discover_project(cwd)
@@ -208,11 +209,15 @@ pub fn bootstrap_app_with_reporter<D: BootstrapDeps>(
         .inspect_err(|err| report_startup_failure(reporter, err))?;
     let test_count = test_names.len();
     reporter.report(StartupStage::Ready { test_count });
-    let app = app_from_test_names(
+
+    let discovery_commands = discovery_reporter.into_commands();
+
+    let mut app = app_from_test_names(
         client.run_dir().to_path_buf(),
         &test_names,
         client.dotnet_launcher(),
     );
+    app.command_log = discovery_commands;
 
     Ok(BootstrappedApp {
         project_info,
@@ -224,7 +229,9 @@ pub fn bootstrap_app_with_reporter<D: BootstrapDeps>(
 
 /// Re-discover tests and replace the app tree, re-expanding root namespaces.
 pub fn rediscover_app<C: BootstrapClient>(app: &mut App, client: &C) -> Result<usize> {
-    let test_names = client.discover_tests()?;
+    let reporter = CommandCollectingReporter::new();
+    let test_names = client.discover_tests_with_reporter(&reporter)?;
+    app.command_log.extend(reporter.into_commands());
     install_test_tree(app, &test_names);
     Ok(test_names.len())
 }
@@ -271,6 +278,20 @@ fn report_startup_failure(reporter: &dyn StartupReporter, err: &LazyTestError) {
 
 struct StartupDiscoveryReporter<'a> {
     startup: &'a dyn StartupReporter,
+    commands: RefCell<Vec<String>>,
+}
+
+impl<'a> StartupDiscoveryReporter<'a> {
+    fn new(startup: &'a dyn StartupReporter) -> Self {
+        Self {
+            startup,
+            commands: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn into_commands(self) -> Vec<String> {
+        self.commands.into_inner()
+    }
 }
 
 impl DiscoveryReporter for StartupDiscoveryReporter<'_> {
@@ -278,6 +299,9 @@ impl DiscoveryReporter for StartupDiscoveryReporter<'_> {
         match stage {
             DiscoveryStage::Restoring => self.startup.report(StartupStage::RestoringTests),
             DiscoveryStage::Building => self.startup.report(StartupStage::BuildingTests),
+            DiscoveryStage::CommandExecuted { command } => {
+                self.commands.borrow_mut().push(command);
+            }
             DiscoveryStage::OutputLine { step, stream, line } if step == "build" => self
                 .startup
                 .report(StartupStage::BuildOutputLine { stream, line }),
@@ -286,6 +310,31 @@ impl DiscoveryReporter for StartupDiscoveryReporter<'_> {
             }
             DiscoveryStage::Finished { .. } | DiscoveryStage::Failed { .. } => {}
             DiscoveryStage::OutputLine { .. } => {}
+        }
+    }
+}
+
+/// A discovery reporter that only collects executed commands (used during rediscovery).
+struct CommandCollectingReporter {
+    commands: RefCell<Vec<String>>,
+}
+
+impl CommandCollectingReporter {
+    fn new() -> Self {
+        Self {
+            commands: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn into_commands(self) -> Vec<String> {
+        self.commands.into_inner()
+    }
+}
+
+impl DiscoveryReporter for CommandCollectingReporter {
+    fn report(&self, stage: DiscoveryStage) {
+        if let DiscoveryStage::CommandExecuted { command } = stage {
+            self.commands.borrow_mut().push(command);
         }
     }
 }

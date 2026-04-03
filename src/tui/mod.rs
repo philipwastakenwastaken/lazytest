@@ -17,6 +17,8 @@ use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use self::app::App;
+use self::widgets::command_log::CommandLogWidget;
+use self::widgets::copy_popup::CopyPopupWidget;
 use self::widgets::output_panel::OutputPanelWidget;
 use self::widgets::test_tree::TestTreeWidget;
 
@@ -30,7 +32,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     let main_chunks = Layout::horizontal([
         Constraint::Percentage(30), // tree panel
-        Constraint::Percentage(70), // output panel
+        Constraint::Percentage(70), // output panel + command log
     ])
     .split(chunks[0]);
 
@@ -44,11 +46,25 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let tree_widget = TestTreeWidget::new(&app.visible, app.cursor).block(tree_block);
     frame.render_widget(tree_widget, main_chunks[0]);
 
-    // Right panel: output
+    // Right column: split 80/20 between output and command log
+    let right_chunks = Layout::vertical([
+        Constraint::Percentage(80), // output panel
+        Constraint::Percentage(20), // command log
+    ])
+    .split(main_chunks[1]);
+
+    // Right top: output
     let output_block = Block::default().borders(Borders::ALL).title(" Output ");
     let output_widget = OutputPanelWidget::new(&app.output_lines, app.output_scroll, app.running)
         .block(output_block);
-    frame.render_widget(output_widget, main_chunks[1]);
+    frame.render_widget(output_widget, right_chunks[0]);
+
+    // Right bottom: command log
+    let log_block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Command Log ");
+    let log_widget = CommandLogWidget::new(&app.command_log).block(log_block);
+    frame.render_widget(log_widget, right_chunks[1]);
 
     // Status bar
     let (passed, failed, running, not_run) = app.test_counts();
@@ -60,4 +76,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let status_bar =
         Paragraph::new(status_text).style(Style::default().fg(Color::White).bg(Color::DarkGray));
     frame.render_widget(status_bar, chunks[1]);
+
+    // Copy popup overlay
+    if app.show_copy_popup {
+        let popup_area = CopyPopupWidget::centered_rect(frame.area(), 30, 7);
+        frame.render_widget(CopyPopupWidget, popup_area);
+    }
 }

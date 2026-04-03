@@ -47,7 +47,10 @@ fn main() -> Result<()> {
 
         match event_handler.next() {
             Ok(AppEvent::Key(key)) => {
-                if let Some(action) = keys::action_from_key(key) {
+                if app.show_copy_popup {
+                    let popup_action = keys::popup_action_from_key(key);
+                    app.handle_popup_action(popup_action);
+                } else if let Some(action) = keys::action_from_key(key) {
                     if matches!(action, keys::Action::Rediscover) {
                         app.clear_status_message();
                         // Re-discover tests

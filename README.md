@@ -61,7 +61,9 @@ The app will:
 | `j` / `↓` | Move cursor down |
 | `k` / `↑` | Move cursor up |
 | `Enter` | Run tests for selected node |
-| `y` | Copy the full Output panel to clipboard |
+| `y` | Open copy menu |
+| `y` then `o` | Copy the Output panel to clipboard |
+| `y` then `t` | Copy the selected node's FQN to clipboard |
 | `Space` / `→` / `l` | Expand/collapse namespace |
 | `←` / `h` | Collapse or go to parent |
 | `q` / `Ctrl+C` | Quit |

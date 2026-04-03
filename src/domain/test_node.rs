@@ -202,9 +202,16 @@ impl TestNode {
         if fqn == child_key {
             Some(None)
         } else {
-            fqn.strip_prefix(child_key)
-                .and_then(|rest| rest.strip_prefix('.'))
-                .map(Some)
+            fqn.strip_prefix(child_key).and_then(|rest| {
+                if rest.starts_with('.') {
+                    Some(Some(&rest[1..]))
+                } else if rest.starts_with('(') {
+                    // Parameterized variant of the same test leaf
+                    Some(None)
+                } else {
+                    None
+                }
+            })
         }
     }
 
@@ -216,6 +223,17 @@ impl TestNode {
             .filter(|key| Self::child_tail(key, fqn).is_some())
             .max_by_key(|key| key.len())
             .map(String::as_str)
+    }
+
+    /// Priority for merging parameterized variant results.
+    ///
+    /// Running/NotRun < Passed < Failed — so a single failure keeps the leaf as Failed.
+    fn result_priority(s: TestStatus) -> u8 {
+        match s {
+            TestStatus::Running | TestStatus::NotRun => 0,
+            TestStatus::Passed => 1,
+            TestStatus::Failed => 2,
+        }
     }
 
     /// Update the status of a leaf test identified by its FQN.
@@ -245,7 +263,16 @@ impl TestNode {
                         .is_some_and(|child| child.set_status(tail, status)),
                     None => {
                         if let Some(TestNode::Test(s)) = children.get_mut(&child_key) {
-                            *s = status;
+                            let is_parameterized = fqn != child_key.as_str();
+                            if is_parameterized {
+                                // Multiple parameterized variants map to the same leaf.
+                                // Only escalate: Running → Passed/Failed, Passed → Failed.
+                                if Self::result_priority(status) >= Self::result_priority(*s) {
+                                    *s = status;
+                                }
+                            } else {
+                                *s = status;
+                            }
                             true
                         } else {
                             false
@@ -583,5 +610,66 @@ mod tests {
             TestStatus::Passed
         );
         assert_eq!(tree.aggregate_status(), TestStatus::Running);
+    }
+
+    #[test]
+    fn set_status_parameterized_variant_matches_base_leaf() {
+        // Discovery lists "Add_Parameterized" without params, but
+        // dotnet test reports results with params appended.
+        let names = vec!["NS.Class.Add_Parameterized".to_string()];
+        let mut tree = TestNode::new(&names).compress();
+
+        tree.set_status("NS.Class.Add_Parameterized", TestStatus::Running);
+        assert!(tree.set_status(
+            "NS.Class.Add_Parameterized(a: 0, b: 0, expected: 0)",
+            TestStatus::Passed
+        ));
+        assert_eq!(
+            tree.find("NS.Class.Add_Parameterized")
+                .unwrap()
+                .aggregate_status(),
+            TestStatus::Passed
+        );
+    }
+
+    #[test]
+    fn set_status_parameterized_variant_escalates_to_failed() {
+        let names = vec!["NS.Class.Method".to_string()];
+        let mut tree = TestNode::new(&names).compress();
+
+        tree.set_status("NS.Class.Method", TestStatus::Running);
+        // First variant passes
+        tree.set_status("NS.Class.Method(a: 1)", TestStatus::Passed);
+        // Second variant fails
+        tree.set_status("NS.Class.Method(a: 2)", TestStatus::Failed);
+        // Third variant passes — should NOT override the failure
+        tree.set_status("NS.Class.Method(a: 3)", TestStatus::Passed);
+
+        assert_eq!(
+            tree.find("NS.Class.Method").unwrap().aggregate_status(),
+            TestStatus::Failed
+        );
+    }
+
+    #[test]
+    fn find_parameterized_variant_resolves_to_base_leaf() {
+        let names = vec!["NS.Class.Method".to_string()];
+        let tree = TestNode::new(&names).compress();
+
+        let found = tree.find("NS.Class.Method(a: 1, b: 2)");
+        assert!(found.is_some());
+        assert_eq!(found.unwrap().aggregate_status(), TestStatus::NotRun);
+    }
+
+    #[test]
+    fn parameterized_variant_does_not_match_different_method() {
+        // "Method" should NOT match "MethodOther(..."
+        let names = vec!["NS.Class.Method".to_string()];
+        let tree = TestNode::new(&names).compress();
+
+        assert!(tree.find("NS.Class.MethodOther(a: 1)").is_none());
+        assert!(!TestNode::new(&names)
+            .compress()
+            .set_status("NS.Class.MethodOther(a: 1)", TestStatus::Passed));
     }
 }

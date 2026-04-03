@@ -24,6 +24,11 @@ pub enum DiscoveryStage {
     Building,
     /// Running `dotnet vstest /ListFullyQualifiedTests` for a specific DLL.
     ListingTests { dll_path: PathBuf },
+    /// A shell command that was executed.
+    CommandExecuted {
+        /// The formatted command string (e.g. `$ dotnet restore`).
+        command: String,
+    },
     /// A streamed output line from one of the discovery commands.
     OutputLine {
         /// The step that produced the line, e.g. `build`.
@@ -418,6 +423,19 @@ impl DotnetClient {
     ) -> Result<Output> {
         reporter.report(stage);
 
+        let launcher = self.ensure_launcher().inspect_err(|err| {
+            reporter.report(DiscoveryStage::Failed {
+                step,
+                message: err.to_string(),
+            });
+        })?;
+
+        // Log the command being executed
+        let cmd_display = format_dotnet_command(launcher, args);
+        reporter.report(DiscoveryStage::CommandExecuted {
+            command: cmd_display,
+        });
+
         let mut on_stdout = |line: String| {
             reporter.report(DiscoveryStage::OutputLine {
                 step,
@@ -433,12 +451,6 @@ impl DotnetClient {
             });
         };
 
-        let launcher = self.ensure_launcher().inspect_err(|err| {
-            reporter.report(DiscoveryStage::Failed {
-                step,
-                message: err.to_string(),
-            });
-        })?;
         let output = self
             .command_runner
             .run(
@@ -551,6 +563,32 @@ fn display_required_runtimes(required_runtimes: &[RequiredRuntime]) -> String {
         .map(RequiredRuntime::display_name)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Format a dotnet command as a human-readable shell string for the command log.
+/// Uses just the binary name (e.g. `dotnet`) instead of the full path.
+fn format_dotnet_command(launcher: &DotnetLauncher, args: &[OsString]) -> String {
+    let program = Path::new(launcher.program())
+        .file_name()
+        .unwrap_or(launcher.program().as_os_str())
+        .to_string_lossy();
+    let args_str: Vec<String> = args
+        .iter()
+        .map(|a| {
+            let s = a.to_string_lossy();
+            if s.contains(' ') {
+                format!("\"{s}\"")
+            } else {
+                s.into_owned()
+            }
+        })
+        .collect();
+
+    if args_str.is_empty() {
+        format!("$ {program}")
+    } else {
+        format!("$ {program} {}", args_str.join(" "))
+    }
 }
 
 enum CommandEvent {
@@ -670,8 +708,21 @@ mod tests {
     }
 
     impl TrackingReporter {
+        #[allow(dead_code)]
         fn stages(&self) -> Vec<DiscoveryStage> {
             self.stages.lock().unwrap().clone()
+        }
+
+        /// Return stages excluding `CommandExecuted` entries, for tests
+        /// that only care about phase ordering.
+        fn stages_without_commands(&self) -> Vec<DiscoveryStage> {
+            self.stages
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|s| !matches!(s, DiscoveryStage::CommandExecuted { .. }))
+                .cloned()
+                .collect()
         }
 
         fn wait_until<F>(&self, timeout: Duration, predicate: F) -> bool
@@ -1190,7 +1241,7 @@ mod tests {
             vec!["A.Test1".to_string(), "B.Test2".to_string()]
         );
         assert_eq!(
-            reporter.stages(),
+            reporter.stages_without_commands(),
             vec![
                 DiscoveryStage::Restoring,
                 DiscoveryStage::Building,
@@ -1316,7 +1367,7 @@ mod tests {
             "did not observe streamed build stdout before build completed"
         );
         assert_eq!(
-            reporter.stages(),
+            reporter.stages_without_commands(),
             vec![
                 DiscoveryStage::Restoring,
                 DiscoveryStage::Building,
@@ -1388,7 +1439,7 @@ mod tests {
             "did not observe streamed build stderr before build completed"
         );
         assert_eq!(
-            reporter.stages(),
+            reporter.stages_without_commands(),
             vec![
                 DiscoveryStage::Restoring,
                 DiscoveryStage::Building,
@@ -1445,7 +1496,7 @@ mod tests {
 
         assert_eq!(test_names, vec!["A.Test1".to_string()]);
         assert_eq!(
-            reporter.stages(),
+            reporter.stages_without_commands(),
             vec![
                 DiscoveryStage::Restoring,
                 DiscoveryStage::Building,
@@ -1512,7 +1563,7 @@ mod tests {
             vec!["Core.Test1".to_string(), "Api.Test2".to_string()]
         );
         assert_eq!(
-            reporter.stages(),
+            reporter.stages_without_commands(),
             vec![
                 DiscoveryStage::Restoring,
                 DiscoveryStage::Building,
@@ -1544,7 +1595,7 @@ mod tests {
 
         assert!(matches!(result, Err(LazyTestError::DotnetFailed { .. })));
         assert_eq!(
-            reporter.stages(),
+            reporter.stages_without_commands(),
             vec![
                 DiscoveryStage::Restoring,
                 DiscoveryStage::Failed {
@@ -1586,7 +1637,7 @@ mod tests {
 
         assert!(matches!(result, Err(LazyTestError::DotnetFailed { .. })));
         assert_eq!(
-            reporter.stages(),
+            reporter.stages_without_commands(),
             vec![
                 DiscoveryStage::Restoring,
                 DiscoveryStage::Building,
@@ -1638,7 +1689,7 @@ mod tests {
 
         assert!(matches!(result, Err(LazyTestError::DotnetFailed { .. })));
         assert_eq!(
-            reporter.stages(),
+            reporter.stages_without_commands(),
             vec![
                 DiscoveryStage::Restoring,
                 DiscoveryStage::Building,

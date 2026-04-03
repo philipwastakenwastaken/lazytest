@@ -20,8 +20,8 @@ pub enum Action {
     RunTests,
     /// Re-discover tests from the project.
     Rediscover,
-    /// Copy the current output panel contents to the clipboard.
-    CopyOutput,
+    /// Open the copy popup menu.
+    OpenCopyPopup,
     /// Jump to the top of the tree.
     GoTop,
     /// Jump to the bottom of the tree.
@@ -32,6 +32,17 @@ pub enum Action {
     ScrollOutputDown,
     /// Quit the application.
     Quit,
+}
+
+/// Actions available inside the copy popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupAction {
+    /// Copy the output log to the clipboard.
+    CopyOutput,
+    /// Copy the selected test node's FQN to the clipboard.
+    CopySelectedNode,
+    /// Dismiss the popup without copying.
+    Dismiss,
 }
 
 /// Map a crossterm [`KeyEvent`] to an [`Action`], if any.
@@ -49,7 +60,7 @@ pub fn action_from_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('h') | KeyCode::Left => Some(Action::CollapseOrParent),
         KeyCode::Enter => Some(Action::RunTests),
         KeyCode::Char('r') => Some(Action::Rediscover),
-        KeyCode::Char('y') => Some(Action::CopyOutput),
+        KeyCode::Char('y') => Some(Action::OpenCopyPopup),
         KeyCode::Char('g') => Some(Action::GoTop),
         KeyCode::Char('G') => Some(Action::GoBottom),
         KeyCode::PageUp => Some(Action::ScrollOutputUp),
@@ -58,9 +69,20 @@ pub fn action_from_key(key: KeyEvent) -> Option<Action> {
     }
 }
 
+/// Map a crossterm [`KeyEvent`] to a [`PopupAction`] inside the copy popup.
+///
+/// Unknown keys dismiss the popup.
+pub fn popup_action_from_key(key: KeyEvent) -> PopupAction {
+    match key.code {
+        KeyCode::Char('o') => PopupAction::CopyOutput,
+        KeyCode::Char('t') => PopupAction::CopySelectedNode,
+        _ => PopupAction::Dismiss,
+    }
+}
+
 /// Short help text for the status bar.
 pub fn help_text() -> &'static str {
-    "j/k:navigate  Enter:run  y:copy  Space:expand  h:collapse  r:rediscover  q:quit"
+    "j/k:navigate  Enter:run  y:copy menu  Space:expand  h:collapse  r:rediscover  q:quit"
 }
 
 #[cfg(test)]
@@ -129,7 +151,7 @@ mod tests {
         );
         assert_eq!(
             action_from_key(key(KeyCode::Char('y'))),
-            Some(Action::CopyOutput)
+            Some(Action::OpenCopyPopup)
         );
     }
 
@@ -153,6 +175,26 @@ mod tests {
     #[test]
     fn help_text_not_empty() {
         assert!(!help_text().is_empty());
-        assert!(help_text().contains("y:copy"));
+        assert!(help_text().contains("y:copy menu"));
+    }
+
+    #[test]
+    fn popup_action_copy_output() {
+        assert_eq!(popup_action_from_key(key(KeyCode::Char('o'))), PopupAction::CopyOutput);
+    }
+
+    #[test]
+    fn popup_action_copy_selected() {
+        assert_eq!(popup_action_from_key(key(KeyCode::Char('t'))), PopupAction::CopySelectedNode);
+    }
+
+    #[test]
+    fn popup_action_dismiss_on_esc() {
+        assert_eq!(popup_action_from_key(key(KeyCode::Esc)), PopupAction::Dismiss);
+    }
+
+    #[test]
+    fn popup_action_dismiss_on_unknown() {
+        assert_eq!(popup_action_from_key(key(KeyCode::Char('x'))), PopupAction::Dismiss);
     }
 }

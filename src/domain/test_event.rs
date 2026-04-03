@@ -19,6 +19,9 @@ pub enum TestEvent {
         duration_ms: u64,
     },
 
+    /// A shell command that was executed (e.g. `dotnet test --filter ...`).
+    CommandLog(String),
+
     /// The test run has finished (process exited).
     Finished,
 }
