@@ -266,3 +266,94 @@ fn copy_output_failure_keeps_output_visible_and_reports_error() {
         Some("Failed to copy output: clipboard unavailable")
     );
 }
+
+#[test]
+fn stale_running_tests_reset_to_not_run_on_finished() {
+    let starter = Rc::new(ScriptedTestRunStarter::default());
+    let mut app = test_app(starter.clone());
+
+    // Expand A, select A.B namespace (contains Test1 and Test2)
+    app.handle_action(Action::ToggleExpand);
+    app.handle_action(Action::MoveDown);
+    assert_eq!(app.visible[app.cursor].fqn, "A.B");
+
+    app.handle_action(Action::RunTests);
+
+    // Both tests marked Running
+    assert_eq!(status(&app, "A.B.Test1"), TestStatus::Running);
+    assert_eq!(status(&app, "A.B.Test2"), TestStatus::Running);
+
+    // Only Test1 reports back — Test2 gets no result (simulates missing output)
+    starter.send(TestEvent::TestResult {
+        fqn: "A.B.Test1".to_string(),
+        passed: true,
+        duration_ms: 10,
+    });
+    starter.send(TestEvent::Finished);
+    app.poll_test_events();
+
+    // Test1 passed, Test2 should be reset to NotRun (not stuck at Running)
+    assert_eq!(status(&app, "A.B.Test1"), TestStatus::Passed);
+    assert_eq!(status(&app, "A.B.Test2"), TestStatus::NotRun);
+    assert!(!app.running);
+}
+
+#[test]
+fn all_passed_namespace_shows_passed_status() {
+    let starter = Rc::new(ScriptedTestRunStarter::default());
+    let mut app = test_app(starter.clone());
+
+    // Expand A, select A.B namespace
+    app.handle_action(Action::ToggleExpand);
+    app.handle_action(Action::MoveDown);
+    assert_eq!(app.visible[app.cursor].fqn, "A.B");
+
+    app.handle_action(Action::RunTests);
+
+    // Both tests pass
+    starter.send(TestEvent::TestResult {
+        fqn: "A.B.Test1".to_string(),
+        passed: true,
+        duration_ms: 5,
+    });
+    starter.send(TestEvent::TestResult {
+        fqn: "A.B.Test2".to_string(),
+        passed: true,
+        duration_ms: 3,
+    });
+    starter.send(TestEvent::Finished);
+    app.poll_test_events();
+
+    assert_eq!(status(&app, "A.B.Test1"), TestStatus::Passed);
+    assert_eq!(status(&app, "A.B.Test2"), TestStatus::Passed);
+    assert_eq!(
+        app.tree.find("A.B").unwrap().aggregate_status(),
+        TestStatus::Passed
+    );
+    assert!(!app.running);
+}
+
+#[test]
+fn disconnected_channel_resets_running_tests() {
+    let starter = Rc::new(ScriptedTestRunStarter::default());
+    let mut app = test_app(starter.clone());
+
+    // Expand A, select A.B namespace
+    app.handle_action(Action::ToggleExpand);
+    app.handle_action(Action::MoveDown);
+    assert_eq!(app.visible[app.cursor].fqn, "A.B");
+
+    app.handle_action(Action::RunTests);
+    assert_eq!(status(&app, "A.B.Test1"), TestStatus::Running);
+    assert_eq!(status(&app, "A.B.Test2"), TestStatus::Running);
+
+    // Drop the sender without sending Finished (simulates process crash)
+    drop(starter.sender.borrow_mut().take());
+
+    app.poll_test_events();
+
+    // Tests should be reset to NotRun, not stuck at Running
+    assert_eq!(status(&app, "A.B.Test1"), TestStatus::NotRun);
+    assert_eq!(status(&app, "A.B.Test2"), TestStatus::NotRun);
+    assert!(!app.running);
+}

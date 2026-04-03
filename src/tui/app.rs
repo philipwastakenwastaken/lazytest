@@ -76,6 +76,8 @@ pub struct App {
     test_thread: Option<JoinHandle<()>>,
     /// Receiver for test events from the background runner.
     test_rx: Option<mpsc::Receiver<TestEvent>>,
+    /// FQN of the subtree being run (for cleanup on finish).
+    run_fqn: Option<String>,
 }
 
 impl App {
@@ -141,6 +143,7 @@ impl App {
             clipboard,
             test_thread: None,
             test_rx: None,
+            run_fqn: None,
         }
     }
 
@@ -261,6 +264,7 @@ impl App {
             .start(self.project_dir.clone(), filter)
         {
             Ok(handle) => {
+                self.run_fqn = Some(fqn.clone());
                 self.set_subtree_status(&fqn, TestStatus::Running);
                 self.refresh_visible();
 
@@ -317,6 +321,7 @@ impl App {
                 self.output_scroll = self.output_lines.len().saturating_sub(1);
             }
             TestEvent::Finished => {
+                self.reset_stale_running();
                 self.running = false;
                 self.test_thread = None;
                 self.output_lines.push(String::new());
@@ -347,8 +352,10 @@ impl App {
                     return;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    self.reset_stale_running();
                     self.running = false;
                     self.test_thread = None;
+                    self.refresh_visible();
                     return;
                 }
             }
@@ -392,6 +399,27 @@ impl App {
             let test_fqns = subtree.get_all_test_fqns(fqn);
             for test_fqn in &test_fqns {
                 self.tree.set_status(test_fqn, status);
+            }
+        }
+    }
+
+    /// Reset any tests still marked `Running` back to `NotRun`.
+    ///
+    /// Called when a test run finishes to handle tests that never reported
+    /// a result (e.g. due to output parsing gaps or process errors).
+    fn reset_stale_running(&mut self) {
+        let Some(fqn) = self.run_fqn.take() else {
+            return;
+        };
+        let Some(subtree) = self.tree.find(&fqn) else {
+            return;
+        };
+        let test_fqns = subtree.get_all_test_fqns(&fqn);
+        for test_fqn in &test_fqns {
+            if let Some(node) = self.tree.find(&test_fqn) {
+                if node.aggregate_status() == TestStatus::Running {
+                    self.tree.set_status(&test_fqn, TestStatus::NotRun);
+                }
             }
         }
     }

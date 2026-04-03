@@ -76,6 +76,8 @@ fn run_and_stream(
 ) -> std::io::Result<()> {
     let mut cmd = launcher.command();
     cmd.arg("test")
+        .arg("-v")
+        .arg("normal")
         .current_dir(project_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

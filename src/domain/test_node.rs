@@ -525,4 +525,63 @@ mod tests {
         assert!(fqns[0].contains("param1"));
         assert!(fqns[1].contains("param2"));
     }
+
+    #[test]
+    fn set_status_on_compressed_deep_chain() {
+        let names = vec![
+            "A.B.C.D.Test1".to_string(),
+            "A.B.C.D.Test2".to_string(),
+        ];
+        let mut tree = TestNode::new(&names).compress();
+
+        assert!(tree.set_status("A.B.C.D.Test1", TestStatus::Passed));
+        assert!(tree.set_status("A.B.C.D.Test2", TestStatus::Failed));
+
+        assert_eq!(
+            tree.find("A.B.C.D.Test1").unwrap().aggregate_status(),
+            TestStatus::Passed
+        );
+        assert_eq!(
+            tree.find("A.B.C.D.Test2").unwrap().aggregate_status(),
+            TestStatus::Failed
+        );
+        assert_eq!(
+            tree.find("A.B.C.D").unwrap().aggregate_status(),
+            TestStatus::Failed
+        );
+    }
+
+    #[test]
+    fn set_status_on_compressed_parameterized_tests() {
+        let names = vec![
+            "NS.Class.Method(1,2,3)".to_string(),
+            "NS.Class.Method(4,5,6)".to_string(),
+        ];
+        let mut tree = TestNode::new(&names).compress();
+
+        assert!(tree.set_status("NS.Class.Method(1,2,3)", TestStatus::Passed));
+        assert!(tree.set_status("NS.Class.Method(4,5,6)", TestStatus::Passed));
+
+        assert_eq!(tree.aggregate_status(), TestStatus::Passed);
+    }
+
+    #[test]
+    fn set_status_compressed_multi_branch() {
+        let names = vec![
+            "Root.A.B.Test1".to_string(),
+            "Root.A.B.Test2".to_string(),
+            "Root.X.Y.Test3".to_string(),
+        ];
+        let mut tree = TestNode::new(&names).compress();
+
+        tree.set_status("Root.A.B.Test1", TestStatus::Passed);
+        tree.set_status("Root.A.B.Test2", TestStatus::Passed);
+        tree.set_status("Root.X.Y.Test3", TestStatus::Running);
+
+        assert_eq!(
+            tree.find("Root.A.B").unwrap().aggregate_status(),
+            TestStatus::Passed
+        );
+        assert_eq!(tree.aggregate_status(), TestStatus::Running);
+    }
 }
