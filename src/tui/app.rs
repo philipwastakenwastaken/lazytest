@@ -11,12 +11,16 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
+
 use crate::domain::test_node::FlatNode;
 use crate::domain::{TestEvent, TestNode, TestStatus};
 use crate::runner::launcher::DotnetLauncher;
 use crate::runner::{self, TestRunHandle};
 use crate::tui::clipboard::{Clipboard, SystemClipboard};
 use crate::tui::keys::{Action, PopupAction};
+use crate::tui::tree_row_at_position;
 
 /// Starts a test run and returns a stream of [`TestEvent`]s for the app to consume.
 pub trait TestRunStarter {
@@ -203,6 +207,23 @@ impl App {
     pub fn go_bottom(&mut self) {
         if !self.visible.is_empty() {
             self.cursor = self.visible.len() - 1;
+        }
+    }
+
+    /// Handle a mouse event in the terminal.
+    pub fn handle_mouse(&mut self, mouse: MouseEvent, area: Rect) {
+        if self.show_copy_popup {
+            return;
+        }
+
+        if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            return;
+        }
+
+        self.clear_status_message();
+
+        if let Some(row) = tree_row_at_position(area, mouse.column, mouse.row, self.visible.len()) {
+            self.select_visible_row(row);
         }
     }
 
@@ -410,6 +431,12 @@ impl App {
         }
     }
 
+    fn select_visible_row(&mut self, row: usize) {
+        if row < self.visible.len() {
+            self.cursor = row;
+        }
+    }
+
     fn copy_output(&mut self) {
         let Some(output) = self.output_text() else {
             self.status_message = Some("No output to copy".to_string());
@@ -513,6 +540,9 @@ mod tests {
     use std::path::PathBuf;
     use std::rc::Rc;
 
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
     use crate::tui::clipboard::Clipboard;
 
     #[derive(Default)]
@@ -563,6 +593,25 @@ mod tests {
             Rc::new(AsyncTestRunStarter::default()),
             clipboard,
         )
+    }
+
+    fn left_click_for_row(area: Rect, target_row: usize, visible_rows: usize) -> MouseEvent {
+        for row in area.y..area.y.saturating_add(area.height) {
+            for column in area.x..area.x.saturating_add(area.width) {
+                if crate::tui::tree_row_at_position(area, column, row, visible_rows)
+                    == Some(target_row)
+                {
+                    return MouseEvent {
+                        kind: MouseEventKind::Down(MouseButton::Left),
+                        column,
+                        row,
+                        modifiers: KeyModifiers::NONE,
+                    };
+                }
+            }
+        }
+
+        panic!("no click target found for row {target_row}");
     }
 
     #[test]
@@ -638,6 +687,66 @@ mod tests {
         app.go_bottom();
         assert_eq!(app.cursor, 1);
         app.go_top();
+        assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn handle_mouse_selects_clicked_row() {
+        let mut app = test_app();
+        let area = Rect::new(0, 0, 100, 20);
+        let click = left_click_for_row(area, 1, app.visible.len());
+
+        app.handle_mouse(click, area);
+
+        assert_eq!(app.cursor, 1);
+    }
+
+    #[test]
+    fn handle_mouse_ignores_clicks_outside_tree() {
+        let mut app = test_app();
+        let area = Rect::new(0, 0, 100, 20);
+        app.cursor = 1;
+
+        app.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: area.x + area.width - 1,
+                row: area.y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            area,
+        );
+
+        assert_eq!(app.cursor, 1);
+    }
+
+    #[test]
+    fn handle_mouse_ignores_non_left_clicks() {
+        let mut app = test_app();
+        let area = Rect::new(0, 0, 100, 20);
+
+        app.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Right),
+                column: 1,
+                row: 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            area,
+        );
+
+        assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn handle_mouse_ignores_clicks_while_popup_is_open() {
+        let mut app = test_app();
+        let area = Rect::new(0, 0, 100, 20);
+        let click = left_click_for_row(area, 1, app.visible.len());
+        app.show_copy_popup = true;
+
+        app.handle_mouse(click, area);
+
         assert_eq!(app.cursor, 0);
     }
 

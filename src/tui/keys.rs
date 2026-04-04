@@ -82,7 +82,17 @@ pub fn popup_action_from_key(key: KeyEvent) -> PopupAction {
 
 /// Short help text for the status bar.
 pub fn help_text() -> &'static str {
-    "j/k:navigate  Enter:run  y:copy menu  Space:expand  h:collapse  r:rediscover  q:quit"
+    "Click:select  j/k:navigate  Enter:run  Space:expand  y:copy  r:rediscover  q:quit"
+}
+
+/// Medium-length help text for narrower status bars.
+pub fn compact_help_text() -> &'static str {
+    "Click select  j/k move  Enter run  Space expand  y copy  q quit"
+}
+
+/// Minimal help text for very narrow status bars.
+pub fn minimal_help_text() -> &'static str {
+    "j/k move  Enter run  Space expand  q quit"
 }
 
 #[cfg(test)]
@@ -175,26 +185,51 @@ mod tests {
     #[test]
     fn help_text_not_empty() {
         assert!(!help_text().is_empty());
-        assert!(help_text().contains("y:copy menu"));
+        assert!(help_text().contains("Click:select"));
+        assert!(help_text().contains("y:copy"));
+    }
+
+    #[test]
+    fn compact_help_text_is_shorter() {
+        assert!(compact_help_text().len() < help_text().len());
+        assert!(compact_help_text().contains("Click select"));
+    }
+
+    #[test]
+    fn minimal_help_text_is_shortest() {
+        assert!(minimal_help_text().len() < compact_help_text().len());
+        assert!(minimal_help_text().contains("Enter run"));
     }
 
     #[test]
     fn popup_action_copy_output() {
-        assert_eq!(popup_action_from_key(key(KeyCode::Char('o'))), PopupAction::CopyOutput);
+        assert_eq!(
+            popup_action_from_key(key(KeyCode::Char('o'))),
+            PopupAction::CopyOutput
+        );
     }
 
     #[test]
     fn popup_action_copy_selected() {
-        assert_eq!(popup_action_from_key(key(KeyCode::Char('t'))), PopupAction::CopySelectedNode);
+        assert_eq!(
+            popup_action_from_key(key(KeyCode::Char('t'))),
+            PopupAction::CopySelectedNode
+        );
     }
 
     #[test]
     fn popup_action_dismiss_on_esc() {
-        assert_eq!(popup_action_from_key(key(KeyCode::Esc)), PopupAction::Dismiss);
+        assert_eq!(
+            popup_action_from_key(key(KeyCode::Esc)),
+            PopupAction::Dismiss
+        );
     }
 
     #[test]
     fn popup_action_dismiss_on_unknown() {
-        assert_eq!(popup_action_from_key(key(KeyCode::Char('x'))), PopupAction::Dismiss);
+        assert_eq!(
+            popup_action_from_key(key(KeyCode::Char('x'))),
+            PopupAction::Dismiss
+        );
     }
 }

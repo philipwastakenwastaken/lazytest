@@ -63,6 +63,10 @@ fn main() -> Result<()> {
                     }
                 }
             }
+            Ok(AppEvent::Mouse(mouse)) => {
+                let terminal_area = terminal.size()?.into();
+                app.handle_mouse(mouse, terminal_area);
+            }
             Ok(AppEvent::Tick) => {
                 app.poll_test_events();
             }

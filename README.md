@@ -7,7 +7,9 @@ A terminal user interface (TUI) for discovering and running C# (.NET) tests — 
 - **Auto-detect** `.sln` or `.csproj` test projects from the current directory
 - **Namespace tree** — browse tests as an expandable/collapsible hierarchy
 - **Live output** — test results stream in real-time in the right panel
+- **Run overview band** — persistent passed/failed/running/not-run counts stay visible near the output
 - **Clipboard copy** — yank the full output panel to the system clipboard
+- **Mouse selection** — click a node in the tree to focus it
 - **Status icons** — `✓` passed, `✗` failed, `○` not run, `⟳` running
 - **Namespace aggregation** — namespaces show the worst child status
 - **vim-style navigation** — `j`/`k`, `h`/`l`, `g`/`G`
@@ -15,15 +17,17 @@ A terminal user interface (TUI) for discovering and running C# (.NET) tests — 
 ## UI Layout
 
 ```
-┌─── Tests (30%) ─────────────┬─── Output (70%) ──────────────────┐
-│ ▼ MyProject.Tests           │ Running: MyProject.Tests.Auth...  │
-│   ▼ Auth                    │                                    │
-│     ✓ LoginTest             │ ✓ LoginTest (42ms)                │
-│     ✗ LogoutTest            │ ✗ LogoutTest                      │
-│     ○ RefreshTokenTest      │   Expected: true                  │
-│   ▶ Payments                │   Actual: false                   │
-│   ⟳ Orders                  │                                    │
-│                             │ 1 passed, 1 failed, 1 not run     │
+┌─── Tests (30%) ─────────────┬─── Run Overview (42) ─────────────┐
+│ ▼ MyProject.Tests           │ ✓ Passed 12  ✗ Failed 1          │
+│   ▼ Auth                    │ ⟳ Running 2  ○ Not run 27        │
+│     ✓ LoginTest             ├─── Output ────────────────────────┤
+│     ✗ LogoutTest            │ Running: MyProject.Tests.Auth...  │
+│     ○ RefreshTokenTest      │ ✓ LoginTest (42ms)                │
+│   ▶ Payments                │ ✗ LogoutTest                      │
+│   ⟳ Orders                  │   Expected: true                  │
+│                             │   Actual: false                   │
+│                             ├─── Command Log ────────────────────┤
+│                             │ dotnet test --filter ...          │
 └─────────────────────────────┴────────────────────────────────────┘
 ```
 
@@ -61,6 +65,7 @@ The app will:
 | `j` / `↓` | Move cursor down |
 | `k` / `↑` | Move cursor up |
 | `Enter` | Run tests for selected node |
+| Left click | Select clicked node |
 | `y` | Open copy menu |
 | `y` then `o` | Copy the Output panel to clipboard |
 | `y` then `t` | Copy the selected node's FQN to clipboard |
