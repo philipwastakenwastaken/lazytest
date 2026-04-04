@@ -78,7 +78,7 @@ fn run_and_stream(
     let mut cmd = launcher.command();
     cmd.arg("test")
         .arg("-v")
-        .arg("normal")
+        .arg("quiet")
         .current_dir(project_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -119,6 +119,9 @@ fn run_and_stream(
             let reader = BufReader::new(s);
             for line in reader.lines() {
                 if let Ok(line) = line {
+                    if is_stderr_noise(&line) {
+                        continue;
+                    }
                     let _ = tx_stderr.send(TestEvent::OutputLine(line));
                 }
             }
@@ -135,6 +138,32 @@ fn run_and_stream(
 
     child.wait()?;
     Ok(())
+}
+
+/// Returns `true` for stderr lines that are noise from multi-project solutions.
+///
+/// Filters out "No test matches the given testcase filter" messages and
+/// xUnit informational lifecycle lines (Discovering, Discovered, Starting,
+/// Finished) that come from assemblies with no matching tests.
+fn is_stderr_noise(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.starts_with("No test matches the given testcase filter") {
+        return true;
+    }
+    // xUnit lifecycle lines look like: [xUnit.net 00:00:00.16] Discovering: ...
+    if let Some(rest) = trimmed.strip_prefix("[xUnit.net ") {
+        if let Some(after_ts) = rest.find(']') {
+            let msg = rest[after_ts + 1..].trim();
+            if msg.starts_with("Discovering:")
+                || msg.starts_with("Discovered:")
+                || msg.starts_with("Starting:")
+                || msg.starts_with("Finished:")
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Format a `Command` as a human-readable shell string for the command log.
@@ -161,5 +190,66 @@ fn format_command(cmd: &Command) -> String {
         format!("$ {program}")
     } else {
         format!("$ {program} {}", args.join(" "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_test_matches_is_noise() {
+        assert!(is_stderr_noise(
+            "No test matches the given testcase filter `FullyQualifiedName=Foo.Bar` in /path/to/Other.dll"
+        ));
+    }
+
+    #[test]
+    fn xunit_discovering_is_noise() {
+        assert!(is_stderr_noise(
+            "[xUnit.net 00:00:00.16] Discovering: Sandbox.Core.Tests"
+        ));
+    }
+
+    #[test]
+    fn xunit_discovered_is_noise() {
+        assert!(is_stderr_noise(
+            "[xUnit.net 00:00:00.18] Discovered: Sandbox.Core.Tests"
+        ));
+    }
+
+    #[test]
+    fn xunit_starting_is_noise() {
+        assert!(is_stderr_noise(
+            "[xUnit.net 00:00:00.18] Starting: Sandbox.Core.Tests"
+        ));
+    }
+
+    #[test]
+    fn xunit_finished_is_noise() {
+        assert!(is_stderr_noise(
+            "[xUnit.net 00:00:00.20] Finished: Sandbox.Core.Tests"
+        ));
+    }
+
+    #[test]
+    fn xunit_fail_is_not_noise() {
+        assert!(!is_stderr_noise(
+            "[xUnit.net 00:00:00.28] Sandbox.Core.Tests.Math.CalculatorDivideTests.Divide [FAIL]"
+        ));
+    }
+
+    #[test]
+    fn xunit_assertion_is_not_noise() {
+        assert!(!is_stderr_noise(
+            "[xUnit.net 00:00:00.28] Assert.Equal() Failure"
+        ));
+    }
+
+    #[test]
+    fn regular_output_is_not_noise() {
+        assert!(!is_stderr_noise("Test run started"));
+        assert!(!is_stderr_noise("Passed MyTest [1 ms]"));
+        assert!(!is_stderr_noise(""));
     }
 }
