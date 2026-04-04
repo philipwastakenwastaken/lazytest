@@ -82,8 +82,8 @@ pub struct App {
     test_rx: Option<mpsc::Receiver<TestEvent>>,
     /// FQN of the subtree being run (for cleanup on finish).
     run_fqn: Option<String>,
-    /// Index of the first failure `✗` line in `output_lines`, if any.
-    first_failure_line: Option<usize>,
+    /// Index of the first test result line (`✓`/`✗`) in `output_lines`.
+    first_result_line: Option<usize>,
 }
 
 impl App {
@@ -152,7 +152,7 @@ impl App {
             test_thread: None,
             test_rx: None,
             run_fqn: None,
-            first_failure_line: None,
+            first_result_line: None,
         }
     }
 
@@ -279,7 +279,7 @@ impl App {
 
                 self.output_lines.clear();
                 self.output_scroll = 0;
-                self.first_failure_line = None;
+                self.first_result_line = None;
                 self.output_lines.push(format!("Running tests: {fqn}"));
                 self.output_lines.push(String::new());
 
@@ -336,8 +336,8 @@ impl App {
 
                 let icon = status.icon();
                 let result_line = format!("  {icon} {fqn} ({duration_ms}ms)");
-                if !passed && self.first_failure_line.is_none() {
-                    self.first_failure_line = Some(self.output_lines.len());
+                if self.first_result_line.is_none() {
+                    self.first_result_line = Some(self.output_lines.len());
                 }
                 self.output_lines.push(result_line);
                 self.output_scroll = self.output_lines.len().saturating_sub(1);
@@ -351,9 +351,9 @@ impl App {
                 self.test_thread = None;
                 self.output_lines.push(String::new());
                 self.output_lines.push("Test run finished.".to_string());
-                // Scroll to the first failure line if any, otherwise stay at bottom.
+                // Scroll to the first test result so results are always visible.
                 self.output_scroll = self
-                    .first_failure_line
+                    .first_result_line
                     .unwrap_or_else(|| self.output_lines.len().saturating_sub(1));
                 self.refresh_visible();
             }
@@ -803,49 +803,46 @@ mod tests {
         let mut app = test_app();
         app.apply_test_event(TestEvent::OutputLine("build output".into()));
         app.apply_test_event(TestEvent::OutputLine("more noise".into()));
-        // A passing test first
+        // A passing test first — this is the first result line
+        let first_result = app.output_lines.len();
         app.apply_test_event(TestEvent::TestResult {
             fqn: "A.B.Test1".into(),
             passed: true,
             duration_ms: 1,
         });
-        // Then a failure — this should be the scroll target
-        let expected_line = app.output_lines.len();
+        // Then a failure
         app.apply_test_event(TestEvent::TestResult {
             fqn: "A.B.Test2".into(),
             passed: false,
             duration_ms: 3,
         });
-        assert_eq!(app.first_failure_line, Some(expected_line));
-        // Finish — should scroll to the failure line, not the bottom
+        // Finish — should scroll to the first result line
         app.apply_test_event(TestEvent::Finished);
-        assert_eq!(app.output_scroll, expected_line);
+        assert_eq!(app.output_scroll, first_result);
     }
 
     #[test]
-    fn finished_scrolls_to_bottom_when_all_pass() {
+    fn finished_scrolls_to_results_when_all_pass() {
         let mut app = test_app();
         app.apply_test_event(TestEvent::OutputLine("output".into()));
+        let first_result = app.output_lines.len();
         app.apply_test_event(TestEvent::TestResult {
             fqn: "A.B.Test1".into(),
             passed: true,
             duration_ms: 1,
         });
         app.apply_test_event(TestEvent::Finished);
-        // No failures → scroll to the last line
-        assert_eq!(app.output_scroll, app.output_lines.len() - 1);
-        assert!(app.first_failure_line.is_none());
+        // Should scroll to the first result, not the bottom
+        assert_eq!(app.output_scroll, first_result);
     }
 
     #[test]
-    fn first_failure_line_reset_on_new_run() {
+    fn first_result_line_reset_on_new_run() {
         let mut app = test_app();
-        // Simulate a failure
-        app.first_failure_line = Some(5);
-        // Start a new run (run_tests clears state)
+        app.first_result_line = Some(5);
         app.output_lines.clear();
         app.output_scroll = 0;
-        app.first_failure_line = None;
-        assert!(app.first_failure_line.is_none());
+        app.first_result_line = None;
+        assert!(app.first_result_line.is_none());
     }
 }
