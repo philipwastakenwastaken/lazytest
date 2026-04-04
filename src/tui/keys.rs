@@ -80,19 +80,19 @@ pub fn popup_action_from_key(key: KeyEvent) -> PopupAction {
     }
 }
 
-/// Short help text for the status bar.
+/// Full-length help text for wide status bars.
 pub fn help_text() -> &'static str {
-    "Click:select  j/k:navigate  Enter:run  Space:expand  y:copy  r:rediscover  q:quit"
+    "Select: Click | Navigate: j/k | Run: Enter | Expand: Space | Copy: y | Rediscover: r | Quit: q"
 }
 
 /// Medium-length help text for narrower status bars.
 pub fn compact_help_text() -> &'static str {
-    "Click select  j/k move  Enter run  Space expand  y copy  q quit"
+    "Select: Click | Navigate: j/k | Run: Enter | Expand: Space | Quit: q"
 }
 
 /// Minimal help text for very narrow status bars.
 pub fn minimal_help_text() -> &'static str {
-    "j/k move  Enter run  Space expand  q quit"
+    "Move: j/k | Run: Enter | Expand: Space | Quit: q"
 }
 
 #[cfg(test)]
@@ -183,22 +183,29 @@ mod tests {
     }
 
     #[test]
-    fn help_text_not_empty() {
-        assert!(!help_text().is_empty());
-        assert!(help_text().contains("Click:select"));
-        assert!(help_text().contains("y:copy"));
+    fn help_text_uses_action_keybind_format() {
+        assert_eq!(
+            help_text(),
+            "Select: Click | Navigate: j/k | Run: Enter | Expand: Space | Copy: y | Rediscover: r | Quit: q"
+        );
     }
 
     #[test]
     fn compact_help_text_is_shorter() {
         assert!(compact_help_text().len() < help_text().len());
-        assert!(compact_help_text().contains("Click select"));
+        assert_eq!(
+            compact_help_text(),
+            "Select: Click | Navigate: j/k | Run: Enter | Expand: Space | Quit: q"
+        );
     }
 
     #[test]
     fn minimal_help_text_is_shortest() {
         assert!(minimal_help_text().len() < compact_help_text().len());
-        assert!(minimal_help_text().contains("Enter run"));
+        assert_eq!(
+            minimal_help_text(),
+            "Move: j/k | Run: Enter | Expand: Space | Quit: q"
+        );
     }
 
     #[test]

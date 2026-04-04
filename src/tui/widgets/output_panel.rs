@@ -47,9 +47,7 @@ impl Widget for OutputPanelWidget<'_> {
             .map(|l| {
                 let trimmed = l.trim();
                 let style = if l.contains("✗") || trimmed.starts_with("Failed ") {
-                    Style::default()
-                        .fg(Color::Red)
-                        .add_modifier(Modifier::BOLD)
+                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
                 } else if l.contains("✓") || trimmed.starts_with("Passed ") {
                     Style::default().fg(Color::Green)
                 } else if trimmed.starts_with("Error Message:")
@@ -63,9 +61,7 @@ impl Widget for OutputPanelWidget<'_> {
                 } else if trimmed.starts_with("at ") {
                     Style::default().fg(Color::DarkGray)
                 } else if trimmed == "Test Run Failed." {
-                    Style::default()
-                        .fg(Color::Red)
-                        .add_modifier(Modifier::BOLD)
+                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
                 } else if trimmed == "Test Run Successful." {
                     Style::default()
                         .fg(Color::Green)

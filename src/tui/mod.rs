@@ -25,6 +25,8 @@ use self::widgets::test_tree::TestTreeWidget;
 
 const SUMMARY_HEIGHT: u16 = 3;
 const COMMAND_LOG_HEIGHT: u16 = 3;
+const STATUS_BAR_TEXT_COLOR: Color = Color::Rgb(140, 180, 230);
+const STATUS_BAR_SEPARATOR: &str = " | ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AppLayout {
@@ -131,7 +133,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         layout.status.width,
         app.status_message.as_deref(),
     ))
-    .style(Style::default().fg(Color::White).bg(Color::DarkGray));
+    .style(Style::default().fg(STATUS_BAR_TEXT_COLOR));
     frame.render_widget(status_bar, layout.status);
 
     // Copy popup overlay
@@ -155,7 +157,7 @@ fn status_bar_text(width: u16, status_message: Option<&str>) -> String {
 
     if let Some(message) = status_message {
         for help in help_variants {
-            let candidate = format!("{message}  |  {help}");
+            let candidate = format!("{message}{STATUS_BAR_SEPARATOR}{help}");
             if fits_width(&candidate, max_width) {
                 return candidate;
             }
@@ -298,8 +300,9 @@ mod tests {
     #[test]
     fn status_bar_text_keeps_message_and_minimal_help_when_possible() {
         let text = status_bar_text(60, Some("Copied"));
-        assert!(text.contains("Copied"));
-        assert!(text.contains(keys::minimal_help_text()));
-        assert!(text.chars().count() <= 60);
+        assert_eq!(
+            text,
+            format!("Copied{STATUS_BAR_SEPARATOR}{}", keys::minimal_help_text())
+        );
     }
 }

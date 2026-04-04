@@ -431,10 +431,18 @@ mod tests {
     #[test]
     fn msbuild_node_prefix_is_noise() {
         assert!(is_stdout_noise("1>ValidateSolutionConfiguration:"));
-        assert!(is_stdout_noise("3:6>Project \"/path/to/proj\" (3:6) is building"));
-        assert!(is_stdout_noise("2>GenerateTargetFrameworkMonikerAttribute: Skipping target"));
-        assert!(is_stdout_noise("3>CopyFilesToOutputDirectory: Sandbox.Core.Tests -> /path/to/dll"));
-        assert!(is_stdout_noise("1>Done Building Project \"/path/to/sln\" (Restore target(s))."));
+        assert!(is_stdout_noise(
+            "3:6>Project \"/path/to/proj\" (3:6) is building"
+        ));
+        assert!(is_stdout_noise(
+            "2>GenerateTargetFrameworkMonikerAttribute: Skipping target"
+        ));
+        assert!(is_stdout_noise(
+            "3>CopyFilesToOutputDirectory: Sandbox.Core.Tests -> /path/to/dll"
+        ));
+        assert!(is_stdout_noise(
+            "1>Done Building Project \"/path/to/sln\" (Restore target(s))."
+        ));
     }
 
     #[test]
@@ -468,14 +476,24 @@ mod tests {
     #[test]
     fn restore_nuget_noise() {
         assert!(is_stdout_noise("Restore:"));
-        assert!(is_stdout_noise("  Assets file has not changed. Skipping assets file writing."));
-        assert!(is_stdout_noise("  Restored /path/to/proj.csproj (in 16 ms)."));
+        assert!(is_stdout_noise(
+            "  Assets file has not changed. Skipping assets file writing."
+        ));
+        assert!(is_stdout_noise(
+            "  Restored /path/to/proj.csproj (in 16 ms)."
+        ));
         assert!(is_stdout_noise("  NuGet Config files used:"));
         assert!(is_stdout_noise("  Feeds used:"));
-        assert!(is_stdout_noise("  All projects are up-to-date for restore."));
+        assert!(is_stdout_noise(
+            "  All projects are up-to-date for restore."
+        ));
         assert!(is_stdout_noise("  Determining projects to restore..."));
-        assert!(is_stdout_noise("  Building solution configuration \"Debug|Any CPU\"."));
-        assert!(is_stdout_noise("  X.509 certificate chain validation will use the fallback"));
+        assert!(is_stdout_noise(
+            "  Building solution configuration \"Debug|Any CPU\"."
+        ));
+        assert!(is_stdout_noise(
+            "  X.509 certificate chain validation will use the fallback"
+        ));
     }
 
     #[test]
@@ -483,18 +501,26 @@ mod tests {
         assert!(is_stdout_noise(
             "Microsoft (R) Test Execution Command Line Tool Version 17.8.0 (arm64)"
         ));
-        assert!(is_stdout_noise("Copyright (c) Microsoft Corporation. All rights reserved."));
+        assert!(is_stdout_noise(
+            "Copyright (c) Microsoft Corporation. All rights reserved."
+        ));
         assert!(is_stdout_noise("Starting test execution, please wait..."));
         assert!(is_stdout_noise(
             "A total of 1 test files matched the specified pattern."
         ));
-        assert!(is_stdout_noise("Test run for /path/to/Tests.dll (.NETCoreApp,Version=v8.0)"));
+        assert!(is_stdout_noise(
+            "Test run for /path/to/Tests.dll (.NETCoreApp,Version=v8.0)"
+        ));
     }
 
     #[test]
     fn test_results_are_not_noise() {
-        assert!(!is_stdout_noise("  Passed MyProject.Tests.Auth.LoginTest [42 ms]"));
-        assert!(!is_stdout_noise("  Failed MyProject.Tests.Auth.LogoutTest [100 ms]"));
+        assert!(!is_stdout_noise(
+            "  Passed MyProject.Tests.Auth.LoginTest [42 ms]"
+        ));
+        assert!(!is_stdout_noise(
+            "  Failed MyProject.Tests.Auth.LogoutTest [100 ms]"
+        ));
     }
 
     #[test]
@@ -504,7 +530,9 @@ mod tests {
         assert!(!is_stdout_noise("   Expected: 3"));
         assert!(!is_stdout_noise("   Actual:   3.3333333333333335"));
         assert!(!is_stdout_noise("  Stack Trace:"));
-        assert!(!is_stdout_noise("   at Namespace.Class.Method() in /path/file.cs:line 38"));
+        assert!(!is_stdout_noise(
+            "   at Namespace.Class.Method() in /path/file.cs:line 38"
+        ));
     }
 
     #[test]
@@ -553,9 +581,13 @@ mod tests {
         assert!(is_stdout_noise(
             "_GenerateSourceLinkFile: Source Link is empty, file '...' does not exist."
         ));
-        assert!(is_stdout_noise("_CopyOutOfDateSourceItemsToOutputDirectory:"));
+        assert!(is_stdout_noise(
+            "_CopyOutOfDateSourceItemsToOutputDirectory:"
+        ));
         assert!(is_stdout_noise("BuildProject:"));
-        assert!(is_stdout_noise("BuildProject: Build started, please wait..."));
+        assert!(is_stdout_noise(
+            "BuildProject: Build started, please wait..."
+        ));
         assert!(is_stdout_noise("BuildProject: Build completed."));
     }
 
@@ -614,15 +646,25 @@ mod tests {
         assert!(is_stdout_noise(
             "[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.4.5+1caef2f33e (64-bit .NET 8.0.15)"
         ));
-        assert!(is_stdout_noise("[xUnit.net 00:00:00.16] Discovering: Sandbox.Core.Tests"));
-        assert!(is_stdout_noise("[xUnit.net 00:00:00.18] Discovered: Sandbox.Core.Tests"));
-        assert!(is_stdout_noise("[xUnit.net 00:00:00.18] Starting: Sandbox.Core.Tests"));
-        assert!(is_stdout_noise("[xUnit.net 00:00:00.22] Finished: Sandbox.Core.Tests"));
+        assert!(is_stdout_noise(
+            "[xUnit.net 00:00:00.16] Discovering: Sandbox.Core.Tests"
+        ));
+        assert!(is_stdout_noise(
+            "[xUnit.net 00:00:00.18] Discovered: Sandbox.Core.Tests"
+        ));
+        assert!(is_stdout_noise(
+            "[xUnit.net 00:00:00.18] Starting: Sandbox.Core.Tests"
+        ));
+        assert!(is_stdout_noise(
+            "[xUnit.net 00:00:00.22] Finished: Sandbox.Core.Tests"
+        ));
         // Even failure lines are filtered (duplicated in VSTest console output)
         assert!(is_stdout_noise(
             "[xUnit.net 00:00:00.28] Sandbox.Core.Tests.Math.CalculatorDivideTests.Divide [FAIL]"
         ));
-        assert!(is_stdout_noise("[xUnit.net 00:00:00.28] Assert.Equal() Failure"));
+        assert!(is_stdout_noise(
+            "[xUnit.net 00:00:00.28] Assert.Equal() Failure"
+        ));
     }
 
     #[test]

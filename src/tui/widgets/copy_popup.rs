@@ -11,10 +11,12 @@ pub struct CopyPopupWidget;
 impl CopyPopupWidget {
     /// Compute a centered [`Rect`] inside `area` with the given fixed size.
     pub fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
-        let vertical =
-            Layout::vertical([Constraint::Length(height)]).flex(Flex::Center).split(area);
-        let horizontal =
-            Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center).split(vertical[0]);
+        let vertical = Layout::vertical([Constraint::Length(height)])
+            .flex(Flex::Center)
+            .split(area);
+        let horizontal = Layout::horizontal([Constraint::Length(width)])
+            .flex(Flex::Center)
+            .split(vertical[0]);
         horizontal[0]
     }
 }

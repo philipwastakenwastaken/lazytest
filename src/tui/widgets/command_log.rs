@@ -88,8 +88,11 @@ mod tests {
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                let widget = CommandLogWidget::new(&lines)
-                    .block(Block::default().borders(Borders::ALL).title(" Command Log "));
+                let widget = CommandLogWidget::new(&lines).block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title(" Command Log "),
+                );
                 frame.render_widget(widget, area);
             })
             .unwrap();

@@ -555,10 +555,7 @@ mod tests {
 
     #[test]
     fn set_status_on_compressed_deep_chain() {
-        let names = vec![
-            "A.B.C.D.Test1".to_string(),
-            "A.B.C.D.Test2".to_string(),
-        ];
+        let names = vec!["A.B.C.D.Test1".to_string(), "A.B.C.D.Test2".to_string()];
         let mut tree = TestNode::new(&names).compress();
 
         assert!(tree.set_status("A.B.C.D.Test1", TestStatus::Passed));
@@ -668,8 +665,10 @@ mod tests {
         let tree = TestNode::new(&names).compress();
 
         assert!(tree.find("NS.Class.MethodOther(a: 1)").is_none());
-        assert!(!TestNode::new(&names)
-            .compress()
-            .set_status("NS.Class.MethodOther(a: 1)", TestStatus::Passed));
+        assert!(
+            !TestNode::new(&names)
+                .compress()
+                .set_status("NS.Class.MethodOther(a: 1)", TestStatus::Passed)
+        );
     }
 }
