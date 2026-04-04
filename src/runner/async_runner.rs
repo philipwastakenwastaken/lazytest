@@ -78,7 +78,7 @@ fn run_and_stream(
     let mut cmd = launcher.command();
     cmd.arg("test")
         .arg("-v")
-        .arg("quiet")
+        .arg("normal")
         .current_dir(project_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -103,11 +103,14 @@ fn run_and_stream(
             let reader = BufReader::new(s);
             for line in reader.lines() {
                 if let Ok(line) = line {
-                    // Try to parse structured result
+                    // Always try to parse structured results (Passed/Failed lines)
                     if let Some(event) = output_parser::parse_line(&line) {
                         let _ = tx_stdout.send(event);
                     }
-                    let _ = tx_stdout.send(TestEvent::OutputLine(line));
+                    // Only display non-noise lines in the output panel
+                    if !is_stdout_noise(&line) {
+                        let _ = tx_stdout.send(TestEvent::OutputLine(line));
+                    }
                 }
             }
         })
@@ -138,6 +141,97 @@ fn run_and_stream(
 
     child.wait()?;
     Ok(())
+}
+
+/// Returns `true` for stdout lines that are MSBuild build noise.
+///
+/// Filters out MSBuild node-prefixed lines, restore/NuGet output,
+/// build lifecycle messages, and test runner boilerplate header lines.
+/// Keeps test results, error messages, stack traces, and build errors/warnings.
+fn is_stdout_noise(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    // MSBuild node-prefixed lines (e.g. "1>...", "3:6>...") unless they
+    // contain actual build errors or warnings we want to surface.
+    if has_msbuild_prefix(trimmed) {
+        if trimmed.contains(": error ") || trimmed.contains(": warning ") {
+            return false;
+        }
+        return true;
+    }
+
+    // Build lifecycle noise
+    if trimmed.starts_with("Build started") || trimmed == "Build succeeded." {
+        return true;
+    }
+
+    // MSBuild summary lines
+    if trimmed.ends_with("Warning(s)") || trimmed.ends_with("Error(s)") {
+        return true;
+    }
+    if trimmed.starts_with("Time Elapsed") {
+        return true;
+    }
+
+    // Restore and NuGet noise
+    if trimmed.starts_with("Restore:")
+        || trimmed.starts_with("_GetAllRestoreProjectPathItems:")
+        || trimmed.starts_with("Assets file has not changed")
+        || trimmed.starts_with("Restored ")
+        || trimmed.starts_with("NuGet Config files used:")
+        || trimmed.starts_with("Feeds used:")
+        || trimmed.starts_with("All projects are up-to-date")
+        || trimmed.starts_with("Determining projects to restore")
+        || trimmed.starts_with("Building solution configuration")
+        || trimmed.contains("certificate chain validation")
+    {
+        return true;
+    }
+
+    // Test runner boilerplate header
+    if trimmed.starts_with("Microsoft (R) Test Execution Command Line Tool")
+        || trimmed.starts_with("Copyright (c) Microsoft Corporation")
+        || trimmed == "Starting test execution, please wait..."
+        || trimmed.starts_with("A total of")
+            && trimmed.ends_with("test files matched the specified pattern.")
+    {
+        return true;
+    }
+
+    // Test run file path (informational, not useful)
+    if trimmed.starts_with("Test run for ") && trimmed.contains(".dll") {
+        return true;
+    }
+
+    false
+}
+
+/// Returns `true` if the line starts with an MSBuild node prefix like `1>`, `3:6>`.
+fn has_msbuild_prefix(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    // Must start with at least one digit
+    if i >= bytes.len() || !bytes[i].is_ascii_digit() {
+        return false;
+    }
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    // Optional ":digits" segment
+    if i < bytes.len() && bytes[i] == b':' {
+        i += 1;
+        if i >= bytes.len() || !bytes[i].is_ascii_digit() {
+            return false;
+        }
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    // Must end with '>'
+    i < bytes.len() && bytes[i] == b'>'
 }
 
 /// Returns `true` for stderr lines that are noise from multi-project solutions.
@@ -251,5 +345,115 @@ mod tests {
         assert!(!is_stderr_noise("Test run started"));
         assert!(!is_stderr_noise("Passed MyTest [1 ms]"));
         assert!(!is_stderr_noise(""));
+    }
+
+    // ── stdout noise filter tests ──
+
+    #[test]
+    fn msbuild_node_prefix_is_noise() {
+        assert!(is_stdout_noise("1>ValidateSolutionConfiguration:"));
+        assert!(is_stdout_noise("3:6>Project \"/path/to/proj\" (3:6) is building"));
+        assert!(is_stdout_noise("2>GenerateTargetFrameworkMonikerAttribute: Skipping target"));
+        assert!(is_stdout_noise("3>CopyFilesToOutputDirectory: Sandbox.Core.Tests -> /path/to/dll"));
+        assert!(is_stdout_noise("1>Done Building Project \"/path/to/sln\" (Restore target(s))."));
+    }
+
+    #[test]
+    fn msbuild_build_error_kept() {
+        assert!(!is_stdout_noise(
+            "2>/path/to/file.cs(10,5): error CS1002: ; expected"
+        ));
+        assert!(!is_stdout_noise(
+            "2>/path/to/file.cs(10,5): warning CS0168: variable declared but never used"
+        ));
+    }
+
+    #[test]
+    fn build_lifecycle_noise() {
+        assert!(is_stdout_noise("Build started 4/4/2026 12:13:03 AM."));
+        assert!(is_stdout_noise("Build succeeded."));
+    }
+
+    #[test]
+    fn build_failed_is_kept() {
+        assert!(!is_stdout_noise("Build FAILED."));
+    }
+
+    #[test]
+    fn msbuild_summary_is_noise() {
+        assert!(is_stdout_noise("    0 Warning(s)"));
+        assert!(is_stdout_noise("    0 Error(s)"));
+        assert!(is_stdout_noise("Time Elapsed 00:00:01.60"));
+    }
+
+    #[test]
+    fn restore_nuget_noise() {
+        assert!(is_stdout_noise("Restore:"));
+        assert!(is_stdout_noise("  Assets file has not changed. Skipping assets file writing."));
+        assert!(is_stdout_noise("  Restored /path/to/proj.csproj (in 16 ms)."));
+        assert!(is_stdout_noise("  NuGet Config files used:"));
+        assert!(is_stdout_noise("  Feeds used:"));
+        assert!(is_stdout_noise("  All projects are up-to-date for restore."));
+        assert!(is_stdout_noise("  Determining projects to restore..."));
+        assert!(is_stdout_noise("  Building solution configuration \"Debug|Any CPU\"."));
+        assert!(is_stdout_noise("  X.509 certificate chain validation will use the fallback"));
+    }
+
+    #[test]
+    fn test_runner_boilerplate_is_noise() {
+        assert!(is_stdout_noise(
+            "Microsoft (R) Test Execution Command Line Tool Version 17.8.0 (arm64)"
+        ));
+        assert!(is_stdout_noise("Copyright (c) Microsoft Corporation. All rights reserved."));
+        assert!(is_stdout_noise("Starting test execution, please wait..."));
+        assert!(is_stdout_noise(
+            "A total of 1 test files matched the specified pattern."
+        ));
+        assert!(is_stdout_noise("Test run for /path/to/Tests.dll (.NETCoreApp,Version=v8.0)"));
+    }
+
+    #[test]
+    fn test_results_are_not_noise() {
+        assert!(!is_stdout_noise("  Passed MyProject.Tests.Auth.LoginTest [42 ms]"));
+        assert!(!is_stdout_noise("  Failed MyProject.Tests.Auth.LogoutTest [100 ms]"));
+    }
+
+    #[test]
+    fn error_message_and_stack_trace_not_noise() {
+        assert!(!is_stdout_noise("  Error Message:"));
+        assert!(!is_stdout_noise("   Assert.Equal() Failure"));
+        assert!(!is_stdout_noise("   Expected: 3"));
+        assert!(!is_stdout_noise("   Actual:   3.3333333333333335"));
+        assert!(!is_stdout_noise("  Stack Trace:"));
+        assert!(!is_stdout_noise("   at Namespace.Class.Method() in /path/file.cs:line 38"));
+    }
+
+    #[test]
+    fn test_summary_lines_not_noise() {
+        assert!(!is_stdout_noise("Test Run Successful."));
+        assert!(!is_stdout_noise("Test Run Failed."));
+        assert!(!is_stdout_noise("Total tests: 4"));
+        assert!(!is_stdout_noise("  Passed: 4"));
+        assert!(!is_stdout_noise("  Failed: 1"));
+        assert!(!is_stdout_noise("Total time: 0.5110 Seconds"));
+    }
+
+    #[test]
+    fn blank_lines_kept() {
+        assert!(!is_stdout_noise(""));
+        assert!(!is_stdout_noise("  "));
+    }
+
+    #[test]
+    fn has_msbuild_prefix_detection() {
+        assert!(has_msbuild_prefix("1>Something"));
+        assert!(has_msbuild_prefix("12>Something"));
+        assert!(has_msbuild_prefix("3:6>Something"));
+        assert!(has_msbuild_prefix("12:34>Something"));
+        assert!(!has_msbuild_prefix("Something else"));
+        assert!(!has_msbuild_prefix(""));
+        assert!(!has_msbuild_prefix(">No number"));
+        assert!(!has_msbuild_prefix("1:>Missing second number"));
+        assert!(!has_msbuild_prefix("0 Warning(s)"));
     }
 }
