@@ -14,7 +14,7 @@ A terminal user interface (TUI) for discovering and running C# (.NET) tests — 
 - **Run overview band** — persistent passed/failed/running/not-run counts stay visible near the output
 - **Clipboard copy** — yank the full output panel to the system clipboard
 - **Scrollable panes** — tree, output, and command log all support keyboard and mouse-wheel scrolling
-- **Mouse selection** — click a node to focus/select it, or hover and scroll a pane with the wheel
+- **Mouse interaction** — click a pane to focus it, click a tree node to select it, or hover and scroll a pane with the wheel
 - **Status icons** — `✓` passed, `✗` failed, `○` not run, `⟳` running
 - **Namespace aggregation** — namespaces show the worst child status
 - **vim-style navigation** — `j`/`k`, `h`/`l`, `g`/`G`
@@ -79,7 +79,7 @@ The app will:
 | `R` | Rerun failed tests from the last completed run |
 | `/` | Start typing a live test filter |
 | `Esc` | Clear the active filter |
-| Left click | Select clicked node |
+| Left click | Focus the clicked pane and select the clicked tree node |
 | `y` | Open copy menu |
 | `y` then `o` | Copy the Output panel to clipboard |
 | `y` then `t` | Copy the selected node's FQN to clipboard |

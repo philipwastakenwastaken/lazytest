@@ -472,10 +472,10 @@ impl App {
         };
 
         self.clear_status_message();
-        self.focused_pane = pane;
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                self.focused_pane = pane;
                 if pane == FocusedPane::Tree {
                     if let Some(row) = tree_row_at_position(
                         area,
@@ -2246,10 +2246,11 @@ mod tests {
     }
 
     #[test]
-    fn mouse_scroll_focuses_hovered_output_pane() {
+    fn mouse_scroll_uses_hovered_output_pane_without_changing_focus() {
         let mut app = test_app();
         let area = test_area();
         let output = crate::tui::pane_area(area, FocusedPane::Output);
+        app.focused_pane = FocusedPane::Tree;
         for i in 0..20 {
             app.output_lines.push(format!("line {i}"));
         }
@@ -2264,8 +2265,28 @@ mod tests {
             area,
         );
 
-        assert_eq!(app.focused_pane, FocusedPane::Output);
+        assert_eq!(app.focused_pane, FocusedPane::Tree);
         assert_eq!(app.output_scroll, 3);
+    }
+
+    #[test]
+    fn left_click_focuses_output_pane() {
+        let mut app = test_app();
+        let area = test_area();
+        let output = crate::tui::pane_area(area, FocusedPane::Output);
+        app.focused_pane = FocusedPane::Tree;
+
+        app.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: output.x + 1,
+                row: output.y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            area,
+        );
+
+        assert_eq!(app.focused_pane, FocusedPane::Output);
     }
 
     #[test]
