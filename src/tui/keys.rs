@@ -22,6 +22,10 @@ pub enum Action {
     CollapseOrParent,
     /// Run tests for the selected node.
     RunTests,
+    /// Toggle mark on the current tree row.
+    ToggleMark,
+    /// Run all currently marked rows together.
+    RunMarked,
     /// Toggle failures-only tree mode.
     ToggleFailuresOnly,
     /// Re-run the failed tests from the last completed run.
@@ -77,6 +81,8 @@ pub fn action_from_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char(' ') => Some(Action::ToggleExpand),
         KeyCode::Backspace => Some(Action::CollapseOrParent),
         KeyCode::Enter => Some(Action::RunTests),
+        KeyCode::Char('m') => Some(Action::ToggleMark),
+        KeyCode::Char('M') => Some(Action::RunMarked),
         KeyCode::Char('f') => Some(Action::ToggleFailuresOnly),
         KeyCode::Char('R') => Some(Action::RerunFailed),
         KeyCode::Char('r') => Some(Action::Rediscover),
@@ -102,17 +108,17 @@ pub fn popup_action_from_key(key: KeyEvent) -> PopupAction {
 
 /// Full-length help text for wide status bars.
 pub fn help_text() -> &'static str {
-    "Filter: / | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
+    "Filter: / | Mark: m | Run marked: M | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
 }
 
 /// Medium-length help text for narrower status bars.
 pub fn compact_help_text() -> &'static str {
-    "Filter: / | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Run: Enter | Quit: q"
+    "Filter: / | Mark: m | Run marked: M | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Run: Enter | Quit: q"
 }
 
 /// Minimal help text for very narrow status bars.
 pub fn minimal_help_text() -> &'static str {
-    "Filter: / | Failures: f | Run: Enter | Quit: q"
+    "Mark: m | Run marked: M | Quit: q"
 }
 
 #[cfg(test)]
@@ -189,6 +195,14 @@ mod tests {
     fn action_keys() {
         assert_eq!(action_from_key(key(KeyCode::Enter)), Some(Action::RunTests));
         assert_eq!(
+            action_from_key(key(KeyCode::Char('m'))),
+            Some(Action::ToggleMark)
+        );
+        assert_eq!(
+            action_from_key(key(KeyCode::Char('M'))),
+            Some(Action::RunMarked)
+        );
+        assert_eq!(
             action_from_key(key(KeyCode::Char('f'))),
             Some(Action::ToggleFailuresOnly)
         );
@@ -239,7 +253,7 @@ mod tests {
     fn help_text_uses_action_keybind_format() {
         assert_eq!(
             help_text(),
-            "Filter: / | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
+            "Filter: / | Mark: m | Run marked: M | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
         );
     }
 
@@ -248,17 +262,14 @@ mod tests {
         assert!(compact_help_text().len() < help_text().len());
         assert_eq!(
             compact_help_text(),
-            "Filter: / | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Run: Enter | Quit: q"
+            "Filter: / | Mark: m | Run marked: M | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Run: Enter | Quit: q"
         );
     }
 
     #[test]
     fn minimal_help_text_is_shortest() {
         assert!(minimal_help_text().len() < compact_help_text().len());
-        assert_eq!(
-            minimal_help_text(),
-            "Filter: / | Failures: f | Run: Enter | Quit: q"
-        );
+        assert_eq!(minimal_help_text(), "Mark: m | Run marked: M | Quit: q");
     }
 
     #[test]

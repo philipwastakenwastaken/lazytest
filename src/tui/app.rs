@@ -127,6 +127,8 @@ pub struct App {
     filter_editing: bool,
     /// Whether the tree is narrowed to failed tests and their ancestors.
     failures_only_mode: bool,
+    /// FQNs currently marked for multi-select runs.
+    marked_fqns: HashSet<String>,
     /// All test names accumulated so far during background discovery.
     discovered_test_names: Vec<String>,
     /// Animation frame for the startup discovery indicator.
@@ -224,6 +226,7 @@ impl App {
             filter_query: String::new(),
             filter_editing: false,
             failures_only_mode: false,
+            marked_fqns: HashSet::new(),
             discovered_test_names: Vec::new(),
             discovery_indicator_frame: 0,
             known_root_namespaces: HashSet::new(),
@@ -272,6 +275,16 @@ impl App {
                     self.run_selected();
                 }
             }
+            Action::ToggleMark => {
+                if self.focused_pane == FocusedPane::Tree {
+                    self.toggle_mark();
+                }
+            }
+            Action::RunMarked => {
+                if self.focused_pane == FocusedPane::Tree {
+                    self.run_marked();
+                }
+            }
             Action::ToggleFailuresOnly => self.toggle_failures_only(),
             Action::RerunFailed => self.rerun_failed(),
             Action::OpenCopyPopup => self.open_copy_popup(),
@@ -311,6 +324,16 @@ impl App {
     /// Return the current test filter query.
     pub fn filter_query(&self) -> &str {
         &self.filter_query
+    }
+
+    /// Return how many rows are currently marked for multi-select.
+    pub fn marked_count(&self) -> usize {
+        self.marked_fqns.len()
+    }
+
+    /// Return the currently marked FQNs.
+    pub fn marked_fqns(&self) -> &HashSet<String> {
+        &self.marked_fqns
     }
 
     /// Return the current status-bar text, preferring explicit user notices.
@@ -535,7 +558,7 @@ impl App {
         let fqn = node.fqn.clone();
         let is_leaf = node.is_leaf;
 
-        let target_fqns = self.selected_run_targets(&fqn, is_leaf);
+        let target_fqns = self.run_targets_for_fqn(&fqn);
         let filter = if is_leaf {
             Some(format!("FullyQualifiedName={fqn}"))
         } else {
@@ -1109,6 +1132,7 @@ impl App {
         } else {
             self.tree.flatten_visible(&self.expanded)
         };
+        self.prune_marked_fqns();
         // Clamp cursor
         if !self.visible.is_empty() && self.cursor >= self.visible.len() {
             self.cursor = self.visible.len() - 1;
@@ -1141,6 +1165,16 @@ impl App {
     fn toggle_failures_only(&mut self) {
         self.failures_only_mode = !self.failures_only_mode;
         self.refresh_visible_preserving_selection();
+    }
+
+    fn toggle_mark(&mut self) {
+        let Some(fqn) = self.selected_node_text() else {
+            return;
+        };
+
+        if !self.marked_fqns.remove(&fqn) {
+            self.marked_fqns.insert(fqn);
+        }
     }
 
     /// Return the FQN of the currently selected node, if any.
@@ -1176,15 +1210,28 @@ impl App {
         }
     }
 
-    fn selected_run_targets(&self, fqn: &str, is_leaf: bool) -> Vec<String> {
-        if is_leaf {
-            vec![fqn.to_string()]
-        } else {
-            self.tree
-                .find(fqn)
-                .map(|subtree| subtree.get_all_test_fqns(fqn))
-                .unwrap_or_default()
+    fn run_targets_for_fqn(&self, fqn: &str) -> Vec<String> {
+        match self.tree.find(fqn) {
+            Some(TestNode::Test(_)) => vec![fqn.to_string()],
+            Some(subtree) => subtree.get_all_test_fqns(fqn),
+            None => Vec::new(),
         }
+    }
+
+    fn marked_run_targets(&self) -> Vec<String> {
+        let mut marked = self.marked_fqns.iter().cloned().collect::<Vec<_>>();
+        marked.sort();
+
+        let mut target_fqns = Vec::new();
+        for fqn in marked {
+            target_fqns.extend(self.run_targets_for_fqn(&fqn));
+        }
+
+        target_fqns
+    }
+
+    fn prune_marked_fqns(&mut self) {
+        self.marked_fqns.retain(|fqn| self.tree.find(fqn).is_some());
     }
 
     fn start_test_run(
@@ -1263,6 +1310,45 @@ impl App {
             Self::exact_filter_for_tests(&target_fqns),
             heading,
             "Failed to rerun failed tests".to_string(),
+        );
+    }
+
+    fn run_marked(&mut self) {
+        if !self.tests_ready {
+            self.status_message = Some(if self.discovery_in_progress {
+                "Wait for discovery to finish".to_string()
+            } else {
+                "Test discovery is not ready".to_string()
+            });
+            return;
+        }
+
+        if self.running {
+            return;
+        }
+
+        if self.marked_fqns.is_empty() {
+            self.status_message = Some("No marked items to run".to_string());
+            return;
+        }
+
+        let target_fqns = self.marked_run_targets();
+        if target_fqns.is_empty() {
+            self.status_message = Some("No marked items to run".to_string());
+            return;
+        }
+
+        let heading = if target_fqns.len() == 1 {
+            format!("Running marked test: {}", target_fqns[0])
+        } else {
+            format!("Running {} marked tests", target_fqns.len())
+        };
+
+        self.start_test_run(
+            target_fqns.clone(),
+            Self::exact_filter_for_tests(&target_fqns),
+            heading,
+            "Failed to run marked tests".to_string(),
         );
     }
 
@@ -1487,6 +1573,7 @@ mod tests {
         assert!(!app.discovery_in_progress);
         assert!(app.tests_ready);
         assert!(!app.running);
+        assert_eq!(app.marked_count(), 0);
         assert_eq!(app.focused_pane, FocusedPane::Tree);
         assert!(app.command_log_follow_tail);
         assert!(app.discovery_status.is_none());
@@ -1586,6 +1673,132 @@ mod tests {
             Some("Test discovery is not ready")
         );
         assert!(!app.running);
+    }
+
+    #[test]
+    fn toggle_mark_marks_and_unmarks_current_row() {
+        let mut app = test_app();
+
+        app.handle_action(Action::ToggleMark);
+
+        assert_eq!(app.marked_count(), 1);
+        assert!(app.marked_fqns.contains("A"));
+
+        app.handle_action(Action::ToggleMark);
+
+        assert_eq!(app.marked_count(), 0);
+        assert!(app.marked_fqns.is_empty());
+    }
+
+    #[test]
+    fn run_marked_shows_notice_when_nothing_is_marked() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter.clone());
+
+        app.handle_action(Action::RunMarked);
+
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("No marked items to run")
+        );
+        assert!(starter.filters().is_empty());
+    }
+
+    #[test]
+    fn run_marked_builds_exact_filter_for_mixed_namespace_and_leaf_marks() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter.clone());
+
+        app.handle_action(Action::ToggleExpand);
+        app.handle_action(Action::MoveDown);
+        assert_eq!(app.visible[app.cursor].fqn, "A.B");
+        app.handle_action(Action::ToggleMark);
+
+        app.handle_action(Action::GoBottom);
+        assert_eq!(app.visible[app.cursor].fqn, "D");
+        app.handle_action(Action::ToggleMark);
+
+        app.handle_action(Action::RunMarked);
+
+        assert_eq!(
+            starter.filters(),
+            vec![Some(
+                "FullyQualifiedName=A.B.Test1|FullyQualifiedName=A.B.Test2|FullyQualifiedName=D.Test4"
+                    .to_string()
+            )]
+        );
+        assert!(app.running);
+        assert_eq!(
+            app.output_lines.first().map(String::as_str),
+            Some("Running 3 marked tests")
+        );
+        assert_eq!(
+            app.run_target_fqns.clone().unwrap(),
+            vec![
+                "A.B.Test1".to_string(),
+                "A.B.Test2".to_string(),
+                "D.Test4".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_marks_can_still_run_from_filtered_view() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter.clone());
+
+        app.handle_action(Action::GoBottom);
+        app.handle_action(Action::ToggleMark);
+        assert_eq!(app.marked_count(), 1);
+
+        app.handle_filter_key(filter_key(KeyCode::Char('/')));
+        app.handle_filter_key(filter_key(KeyCode::Char('x')));
+        app.handle_filter_key(filter_key(KeyCode::Enter));
+
+        assert!(app.visible.is_empty());
+        assert_eq!(app.marked_count(), 1);
+
+        app.handle_action(Action::RunMarked);
+
+        assert_eq!(
+            starter.filters(),
+            vec![Some("FullyQualifiedName=D.Test4".to_string())]
+        );
+    }
+
+    #[test]
+    fn marks_survive_tree_rebuild_when_the_fqn_still_exists() {
+        let mut app = test_app();
+
+        app.handle_action(Action::ToggleExpand);
+        app.handle_action(Action::MoveDown);
+        app.handle_action(Action::ToggleExpand);
+        app.handle_action(Action::MoveDown);
+        assert_eq!(app.visible[app.cursor].fqn, "A.B.Test1");
+        app.handle_action(Action::ToggleMark);
+
+        app.install_test_tree(&[
+            "A.B.Test1".to_string(),
+            "A.C.Test3".to_string(),
+            "D.Test4".to_string(),
+        ]);
+
+        assert_eq!(app.marked_count(), 1);
+        assert!(app.marked_fqns.contains("A.B.Test1"));
+    }
+
+    #[test]
+    fn marks_are_pruned_when_the_node_disappears() {
+        let mut app = test_app();
+
+        app.handle_action(Action::GoBottom);
+        app.handle_action(Action::ToggleMark);
+        assert_eq!(app.marked_count(), 1);
+
+        app.install_test_tree(&["A.B.Test1".to_string()]);
+
+        assert_eq!(app.marked_count(), 0);
+        assert!(app.marked_fqns.is_empty());
     }
 
     #[test]

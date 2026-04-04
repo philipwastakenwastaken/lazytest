@@ -4,6 +4,8 @@
 //! with indentation, expand/collapse arrows, status icons, and
 //! cursor highlighting.
 
+use std::collections::HashSet;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Alignment;
 use ratatui::layout::Rect;
@@ -25,6 +27,8 @@ pub struct TestTreeWidget<'a> {
     pub cursor: usize,
     /// The first visible row in the tree viewport.
     pub scroll: usize,
+    /// FQNs currently marked for multi-select runs.
+    pub marked_fqns: &'a HashSet<String>,
     /// Block decoration for the widget.
     pub block: Option<Block<'a>>,
     /// Placeholder text shown when the tree is empty.
@@ -35,11 +39,17 @@ pub struct TestTreeWidget<'a> {
 
 impl<'a> TestTreeWidget<'a> {
     /// Create a new `TestTreeWidget`.
-    pub fn new(nodes: &'a [FlatNode], cursor: usize, scroll: usize) -> Self {
+    pub fn new(
+        nodes: &'a [FlatNode],
+        cursor: usize,
+        scroll: usize,
+        marked_fqns: &'a HashSet<String>,
+    ) -> Self {
         Self {
             nodes,
             cursor,
             scroll,
+            marked_fqns,
             block: None,
             empty_message: None,
             scrollbar_style: Style::default(),
@@ -108,6 +118,7 @@ impl Widget for TestTreeWidget<'_> {
             .take(viewport_height)
             .map(|(i, node)| {
                 let indent = "  ".repeat(node.depth);
+                let marked = self.marked_fqns.contains(&node.fqn);
                 let arrow = if node.is_leaf {
                     " "
                 } else if node.is_expanded {
@@ -121,6 +132,12 @@ impl Widget for TestTreeWidget<'_> {
 
                 let spans = vec![
                     Span::raw(indent),
+                    Span::styled(
+                        if marked { "* " } else { "  " },
+                        Style::default()
+                            .fg(STATUS_BAR_TEXT_COLOR)
+                            .add_modifier(Modifier::BOLD),
+                    ),
                     Span::raw(format!("{arrow} ")),
                     Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
                     Span::styled(node.name.as_str(), Style::default().fg(icon_color)),
@@ -170,6 +187,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::widgets::Borders;
+    use std::collections::HashSet;
 
     fn sample_nodes() -> Vec<FlatNode> {
         vec![
@@ -205,11 +223,12 @@ mod tests {
         let backend = TestBackend::new(40, 10);
         let mut terminal = Terminal::new(backend).unwrap();
         let nodes = sample_nodes();
+        let marked = HashSet::new();
 
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                let widget = TestTreeWidget::new(&nodes, 0, 0)
+                let widget = TestTreeWidget::new(&nodes, 0, 0, &marked)
                     .block(Block::default().borders(Borders::ALL).title("Tests"));
                 frame.render_widget(widget, area);
             })
@@ -243,11 +262,12 @@ mod tests {
         let backend = TestBackend::new(30, 6);
         let mut terminal = Terminal::new(backend).unwrap();
         let nodes: Vec<FlatNode> = vec![];
+        let marked = HashSet::new();
 
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                let widget = TestTreeWidget::new(&nodes, 0, 0)
+                let widget = TestTreeWidget::new(&nodes, 0, 0, &marked)
                     .block(Block::default().borders(Borders::ALL).title("Tests"))
                     .empty_message(Some("Discovering tests /\n0 found so far"));
                 frame.render_widget(widget, area);
@@ -262,5 +282,31 @@ mod tests {
 
         assert!(rendered.contains("Discovering tests /"));
         assert!(rendered.contains("0 found so far"));
+    }
+
+    #[test]
+    fn renders_marked_rows_with_indicator() {
+        let backend = TestBackend::new(40, 10);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let nodes = sample_nodes();
+        let marked = HashSet::from(["MyProject.Test2".to_string()]);
+
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let widget = TestTreeWidget::new(&nodes, 0, 0, &marked)
+                    .block(Block::default().borders(Borders::ALL).title("Tests"));
+                frame.render_widget(widget, area);
+            })
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let rendered = (0..10)
+            .map(|y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(rendered.contains("*"));
+        assert!(rendered.contains("Test2"));
     }
 }

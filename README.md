@@ -9,6 +9,7 @@ A terminal user interface (TUI) for discovering and running C# (.NET) tests — 
 - **Live output** — test results stream in real-time in the right panel
 - **Streaming discovery** — the UI opens immediately while tests stream into the tree
 - **Live filtering** — press `/` to narrow tests as you type
+- **Multi-select runs** — mark unrelated tests or namespaces and run them together
 - **Failure workflow** — toggle a failures-only tree view and rerun the last failed tests
 - **Run overview band** — persistent passed/failed/running/not-run counts stay visible near the output
 - **Clipboard copy** — yank the full output panel to the system clipboard
@@ -72,6 +73,8 @@ The app will:
 | `Ctrl+Y` / `Ctrl+E` | Scroll the focused pane up/down |
 | Mouse wheel | Scroll the hovered pane |
 | `Enter` | Run tests for selected node |
+| `m` | Mark or unmark the current row |
+| `M` | Run all marked rows together |
 | `f` | Toggle failures-only view |
 | `R` | Rerun failed tests from the last completed run |
 | `/` | Start typing a live test filter |

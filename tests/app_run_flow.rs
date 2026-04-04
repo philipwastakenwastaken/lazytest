@@ -336,6 +336,61 @@ fn all_passed_namespace_shows_passed_status() {
 }
 
 #[test]
+fn marked_run_processes_mixed_namespace_and_leaf_marks() {
+    let starter = Rc::new(ScriptedTestRunStarter::default());
+    let mut app = test_app(starter.clone());
+
+    app.handle_action(Action::ToggleExpand);
+    app.handle_action(Action::MoveDown);
+    assert_eq!(app.visible[app.cursor].fqn, "A.B");
+    app.handle_action(Action::ToggleMark);
+
+    app.handle_action(Action::GoBottom);
+    assert_eq!(app.visible[app.cursor].fqn, "D.Test4");
+    app.handle_action(Action::ToggleMark);
+
+    app.handle_action(Action::RunMarked);
+
+    assert!(app.running);
+    assert_eq!(
+        starter.last_request().filter.as_deref(),
+        Some(
+            "FullyQualifiedName=A.B.Test1|FullyQualifiedName=A.B.Test2|FullyQualifiedName=D.Test4"
+        )
+    );
+    assert_eq!(status(&app, "A.B.Test1"), TestStatus::Running);
+    assert_eq!(status(&app, "A.B.Test2"), TestStatus::Running);
+    assert_eq!(status(&app, "D.Test4"), TestStatus::Running);
+    assert_eq!(
+        app.output_lines,
+        vec!["Running 3 marked tests".to_string(), String::new()]
+    );
+
+    starter.send(TestEvent::TestResult {
+        fqn: "A.B.Test1".to_string(),
+        passed: true,
+        duration_ms: 5,
+    });
+    starter.send(TestEvent::TestResult {
+        fqn: "A.B.Test2".to_string(),
+        passed: true,
+        duration_ms: 7,
+    });
+    starter.send(TestEvent::TestResult {
+        fqn: "D.Test4".to_string(),
+        passed: false,
+        duration_ms: 9,
+    });
+    starter.send(TestEvent::Finished);
+    app.poll_test_events();
+
+    assert!(!app.running);
+    assert_eq!(status(&app, "A.B.Test1"), TestStatus::Passed);
+    assert_eq!(status(&app, "A.B.Test2"), TestStatus::Passed);
+    assert_eq!(status(&app, "D.Test4"), TestStatus::Failed);
+}
+
+#[test]
 fn disconnected_channel_resets_running_tests() {
     let starter = Rc::new(ScriptedTestRunStarter::default());
     let mut app = test_app(starter.clone());

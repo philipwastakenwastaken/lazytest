@@ -140,10 +140,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
         .title(tree_title)
         .border_style(tree_style)
         .title_style(tree_style);
-    let tree_widget = TestTreeWidget::new(&app.visible, app.cursor, app.tree_scroll)
-        .block(tree_block)
-        .empty_message(tree_placeholder.as_deref())
-        .scrollbar_style(tree_style);
+    let tree_widget =
+        TestTreeWidget::new(&app.visible, app.cursor, app.tree_scroll, app.marked_fqns())
+            .block(tree_block)
+            .empty_message(tree_placeholder.as_deref())
+            .scrollbar_style(tree_style);
     frame.render_widget(tree_widget, layout.tree);
 
     // Right top: run overview
@@ -257,7 +258,7 @@ fn footer_text(width: u16, app: &App) -> String {
     if app.is_filter_visible() {
         filter_bar_text(width, app.filter_query(), app.is_filter_editing())
     } else {
-        status_bar_text(width, app.status_text())
+        status_bar_text(width, app.status_text(), app.marked_count())
     }
 }
 
@@ -296,7 +297,7 @@ fn filter_bar_text(width: u16, query: &str, editing: bool) -> String {
     format!("{prefix}...{tail}")
 }
 
-fn status_bar_text(width: u16, status_message: Option<&str>) -> String {
+fn status_bar_text(width: u16, status_message: Option<&str>, marked_count: usize) -> String {
     let max_width = usize::from(width);
     if max_width == 0 {
         return String::new();
@@ -319,10 +320,20 @@ fn status_bar_text(width: u16, status_message: Option<&str>) -> String {
         return truncate_text(message, max_width);
     }
 
+    let mark_summary = (marked_count > 0).then(|| format!("Marked: {marked_count}"));
     for help in help_variants {
-        if fits_width(help, max_width) {
-            return help.to_string();
+        let candidate = if let Some(mark_summary) = &mark_summary {
+            format!("{mark_summary}{STATUS_BAR_SEPARATOR}{help}")
+        } else {
+            help.to_string()
+        };
+        if fits_width(&candidate, max_width) {
+            return candidate;
         }
+    }
+
+    if let Some(mark_summary) = mark_summary {
+        return truncate_text(&mark_summary, max_width);
     }
 
     truncate_text(keys::minimal_help_text(), max_width)
@@ -438,36 +449,47 @@ mod tests {
 
     #[test]
     fn status_bar_text_uses_help_only_when_it_fits() {
-        let text = status_bar_text(keys::help_text().chars().count() as u16, None);
+        let text = status_bar_text(keys::help_text().chars().count() as u16, None, 0);
         assert_eq!(text, keys::help_text());
     }
 
     #[test]
     fn status_bar_text_uses_compact_help_for_medium_widths() {
-        let text = status_bar_text(keys::compact_help_text().chars().count() as u16, None);
+        let text = status_bar_text(keys::compact_help_text().chars().count() as u16, None, 0);
         assert_eq!(text, keys::compact_help_text());
     }
 
     #[test]
     fn status_bar_text_falls_back_to_minimal_help_for_narrow_widths() {
-        let text = status_bar_text(50, None);
+        let text = status_bar_text(50, None, 0);
         assert_eq!(text, keys::minimal_help_text());
     }
 
     #[test]
     fn status_bar_text_truncates_status_messages_when_needed() {
-        let text = status_bar_text(20, Some("Copied output to clipboard"));
+        let text = status_bar_text(20, Some("Copied output to clipboard"), 0);
         assert_eq!(text.chars().count(), 20);
         assert!(text.ends_with("..."));
     }
 
     #[test]
     fn status_bar_text_keeps_message_and_minimal_help_when_possible() {
-        let text = status_bar_text(60, Some("Copied"));
+        let text = status_bar_text(60, Some("Copied"), 0);
         assert_eq!(
             text,
             format!("Copied{STATUS_BAR_SEPARATOR}{}", keys::minimal_help_text())
         );
+    }
+
+    #[test]
+    fn status_bar_text_shows_mark_count_when_present() {
+        let expected = format!(
+            "Marked: 2{STATUS_BAR_SEPARATOR}{}",
+            keys::minimal_help_text()
+        );
+        let text = status_bar_text(expected.chars().count() as u16, None, 2);
+
+        assert_eq!(text, expected);
     }
 
     #[test]
