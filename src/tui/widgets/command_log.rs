@@ -9,21 +9,38 @@ use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Paragraph, Widget, Wrap};
 
+use super::scroll;
+
 /// A stateless widget rendering a scrollable command log.
 pub struct CommandLogWidget<'a> {
     lines: &'a [String],
+    scroll: usize,
+    follow_tail: bool,
     block: Option<Block<'a>>,
+    scrollbar_style: Style,
 }
 
 impl<'a> CommandLogWidget<'a> {
     /// Create a new `CommandLogWidget`.
-    pub fn new(lines: &'a [String]) -> Self {
-        Self { lines, block: None }
+    pub fn new(lines: &'a [String], scroll: usize, follow_tail: bool) -> Self {
+        Self {
+            lines,
+            scroll,
+            follow_tail,
+            block: None,
+            scrollbar_style: Style::default(),
+        }
     }
 
     /// Set the block decoration.
     pub fn block(mut self, block: Block<'a>) -> Self {
         self.block = Some(block);
+        self
+    }
+
+    /// Set the scrollbar style.
+    pub fn scrollbar_style(mut self, style: Style) -> Self {
+        self.scrollbar_style = style;
         self
     }
 }
@@ -36,35 +53,47 @@ impl Widget for CommandLogWidget<'_> {
             .map(|l| Line::styled(l.as_str(), Style::default().fg(Color::DarkGray)))
             .collect();
 
-        let inner = if let Some(ref block) = self.block {
-            block.inner(area)
+        let inner = if let Some(block) = &self.block {
+            let inner = block.inner(area);
+            block.clone().render(area, buf);
+            inner
         } else {
             area
         };
-        let inner_height = inner.height as usize;
-        let inner_width = inner.width.max(1) as usize;
 
-        // Calculate total wrapped rows so auto-scroll works correctly.
-        let total_rows: usize = self
-            .lines
-            .iter()
-            .map(|l| {
-                let len = l.len().max(1);
-                (len + inner_width - 1) / inner_width
-            })
-            .sum();
-
-        let scroll = total_rows.saturating_sub(inner_height);
-
-        let mut paragraph = Paragraph::new(styled_lines)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll as u16, 0));
-
-        if let Some(block) = self.block {
-            paragraph = paragraph.block(block);
+        if inner.width == 0 || inner.height == 0 {
+            return;
         }
 
-        paragraph.render(area, buf);
+        let total_rows =
+            scroll::wrapped_row_count(self.lines.iter().map(String::as_str), inner.width);
+        let show_scrollbar =
+            scroll::needs_scrollbar(total_rows, usize::from(inner.height)) && inner.width > 1;
+        let content_area = scroll::content_area(inner, show_scrollbar);
+        let total_rows =
+            scroll::wrapped_row_count(self.lines.iter().map(String::as_str), content_area.width);
+        let viewport_rows = usize::from(content_area.height);
+        let scroll = if self.follow_tail {
+            scroll::max_scroll(total_rows, viewport_rows)
+        } else {
+            scroll::clamp_scroll(self.scroll, total_rows, viewport_rows)
+        };
+
+        Paragraph::new(styled_lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll as u16, 0))
+            .render(content_area, buf);
+
+        if show_scrollbar {
+            scroll::render_vertical_scrollbar(
+                buf,
+                inner,
+                scroll,
+                total_rows,
+                viewport_rows,
+                self.scrollbar_style,
+            );
+        }
     }
 }
 
@@ -88,7 +117,7 @@ mod tests {
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                let widget = CommandLogWidget::new(&lines).block(
+                let widget = CommandLogWidget::new(&lines, 0, true).block(
                     Block::default()
                         .borders(Borders::ALL)
                         .title(" Command Log "),
@@ -107,7 +136,7 @@ mod tests {
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                let widget = CommandLogWidget::new(&lines);
+                let widget = CommandLogWidget::new(&lines, 0, true);
                 frame.render_widget(widget, area);
             })
             .unwrap();

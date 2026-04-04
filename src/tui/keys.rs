@@ -12,6 +12,10 @@ pub enum Action {
     MoveUp,
     /// Move cursor down in the tree.
     MoveDown,
+    /// Move pane focus to the previous pane.
+    FocusPrev,
+    /// Move pane focus to the next pane.
+    FocusNext,
     /// Toggle expand/collapse on the selected namespace.
     ToggleExpand,
     /// Collapse current or move to parent namespace.
@@ -26,10 +30,10 @@ pub enum Action {
     GoTop,
     /// Jump to the bottom of the tree.
     GoBottom,
-    /// Scroll output panel up.
-    ScrollOutputUp,
-    /// Scroll output panel down.
-    ScrollOutputDown,
+    /// Scroll the focused pane up by roughly one page.
+    PageUp,
+    /// Scroll the focused pane down by roughly one page.
+    PageDown,
     /// Quit the application.
     Quit,
 }
@@ -52,19 +56,29 @@ pub fn action_from_key(key: KeyEvent) -> Option<Action> {
         return Some(Action::Quit);
     }
 
+    // Vim-style single-line scrolling for the focused pane.
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('y') {
+        return Some(Action::MoveUp);
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('e') {
+        return Some(Action::MoveDown);
+    }
+
     match key.code {
         KeyCode::Char('q') => Some(Action::Quit),
         KeyCode::Char('j') | KeyCode::Down => Some(Action::MoveDown),
         KeyCode::Char('k') | KeyCode::Up => Some(Action::MoveUp),
-        KeyCode::Char('l') | KeyCode::Right | KeyCode::Char(' ') => Some(Action::ToggleExpand),
-        KeyCode::Char('h') | KeyCode::Left => Some(Action::CollapseOrParent),
+        KeyCode::Char('l') | KeyCode::Right => Some(Action::FocusNext),
+        KeyCode::Char('h') | KeyCode::Left => Some(Action::FocusPrev),
+        KeyCode::Char(' ') => Some(Action::ToggleExpand),
+        KeyCode::Backspace => Some(Action::CollapseOrParent),
         KeyCode::Enter => Some(Action::RunTests),
         KeyCode::Char('r') => Some(Action::Rediscover),
         KeyCode::Char('y') => Some(Action::OpenCopyPopup),
         KeyCode::Char('g') => Some(Action::GoTop),
         KeyCode::Char('G') => Some(Action::GoBottom),
-        KeyCode::PageUp => Some(Action::ScrollOutputUp),
-        KeyCode::PageDown => Some(Action::ScrollOutputDown),
+        KeyCode::PageUp => Some(Action::PageUp),
+        KeyCode::PageDown => Some(Action::PageDown),
         _ => None,
     }
 }
@@ -82,17 +96,17 @@ pub fn popup_action_from_key(key: KeyEvent) -> PopupAction {
 
 /// Full-length help text for wide status bars.
 pub fn help_text() -> &'static str {
-    "Select: Click | Navigate: j/k | Run: Enter | Expand: Space | Copy: y | Rediscover: r | Quit: q"
+    "Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
 }
 
 /// Medium-length help text for narrower status bars.
 pub fn compact_help_text() -> &'static str {
-    "Select: Click | Navigate: j/k | Run: Enter | Expand: Space | Quit: q"
+    "Focus: h/l | Move: j/k | Scroll: C-y/e | Run: Enter | Quit: q"
 }
 
 /// Minimal help text for very narrow status bars.
 pub fn minimal_help_text() -> &'static str {
-    "Move: j/k | Run: Enter | Expand: Space | Quit: q"
+    "Focus: h/l | Scroll: C-y/e | Run: Enter | Quit: q"
 }
 
 #[cfg(test)]
@@ -137,17 +151,30 @@ mod tests {
     }
 
     #[test]
+    fn focus_keys() {
+        assert_eq!(
+            action_from_key(key(KeyCode::Char('l'))),
+            Some(Action::FocusNext)
+        );
+        assert_eq!(
+            action_from_key(key(KeyCode::Right)),
+            Some(Action::FocusNext)
+        );
+        assert_eq!(action_from_key(key(KeyCode::Left)), Some(Action::FocusPrev));
+        assert_eq!(
+            action_from_key(key(KeyCode::Char('h'))),
+            Some(Action::FocusPrev)
+        );
+    }
+
+    #[test]
     fn expand_collapse_keys() {
         assert_eq!(
             action_from_key(key(KeyCode::Char(' '))),
             Some(Action::ToggleExpand)
         );
         assert_eq!(
-            action_from_key(key(KeyCode::Right)),
-            Some(Action::ToggleExpand)
-        );
-        assert_eq!(
-            action_from_key(key(KeyCode::Left)),
+            action_from_key(key(KeyCode::Backspace)),
             Some(Action::CollapseOrParent)
         );
     }
@@ -162,6 +189,18 @@ mod tests {
         assert_eq!(
             action_from_key(key(KeyCode::Char('y'))),
             Some(Action::OpenCopyPopup)
+        );
+    }
+
+    #[test]
+    fn ctrl_scroll_keys() {
+        assert_eq!(
+            action_from_key(key_with_mod(KeyCode::Char('y'), KeyModifiers::CONTROL)),
+            Some(Action::MoveUp)
+        );
+        assert_eq!(
+            action_from_key(key_with_mod(KeyCode::Char('e'), KeyModifiers::CONTROL)),
+            Some(Action::MoveDown)
         );
     }
 
@@ -186,7 +225,7 @@ mod tests {
     fn help_text_uses_action_keybind_format() {
         assert_eq!(
             help_text(),
-            "Select: Click | Navigate: j/k | Run: Enter | Expand: Space | Copy: y | Rediscover: r | Quit: q"
+            "Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
         );
     }
 
@@ -195,7 +234,7 @@ mod tests {
         assert!(compact_help_text().len() < help_text().len());
         assert_eq!(
             compact_help_text(),
-            "Select: Click | Navigate: j/k | Run: Enter | Expand: Space | Quit: q"
+            "Focus: h/l | Move: j/k | Scroll: C-y/e | Run: Enter | Quit: q"
         );
     }
 
@@ -204,7 +243,7 @@ mod tests {
         assert!(minimal_help_text().len() < compact_help_text().len());
         assert_eq!(
             minimal_help_text(),
-            "Move: j/k | Run: Enter | Expand: Space | Quit: q"
+            "Focus: h/l | Scroll: C-y/e | Run: Enter | Quit: q"
         );
     }
 

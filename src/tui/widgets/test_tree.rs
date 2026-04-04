@@ -13,29 +13,43 @@ use ratatui::widgets::{Block, List, ListItem, Widget};
 use crate::domain::TestStatus;
 use crate::domain::test_node::FlatNode;
 
+use super::scroll;
+
 /// A stateless widget rendering the test namespace tree.
 pub struct TestTreeWidget<'a> {
     /// The visible (flattened) nodes to display.
     pub nodes: &'a [FlatNode],
     /// The currently selected cursor index.
     pub cursor: usize,
+    /// The first visible row in the tree viewport.
+    pub scroll: usize,
     /// Block decoration for the widget.
     pub block: Option<Block<'a>>,
+    /// Style applied to the scrollbar.
+    pub scrollbar_style: Style,
 }
 
 impl<'a> TestTreeWidget<'a> {
     /// Create a new `TestTreeWidget`.
-    pub fn new(nodes: &'a [FlatNode], cursor: usize) -> Self {
+    pub fn new(nodes: &'a [FlatNode], cursor: usize, scroll: usize) -> Self {
         Self {
             nodes,
             cursor,
+            scroll,
             block: None,
+            scrollbar_style: Style::default(),
         }
     }
 
     /// Set the block decoration.
     pub fn block(mut self, block: Block<'a>) -> Self {
         self.block = Some(block);
+        self
+    }
+
+    /// Set the scrollbar style.
+    pub fn scrollbar_style(mut self, style: Style) -> Self {
+        self.scrollbar_style = style;
         self
     }
 }
@@ -51,10 +65,21 @@ impl Widget for TestTreeWidget<'_> {
             area
         };
 
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+
+        let show_scrollbar =
+            scroll::needs_scrollbar(self.nodes.len(), usize::from(inner.height)) && inner.width > 1;
+        let content_area = scroll::content_area(inner, show_scrollbar);
+        let viewport_height = usize::from(content_area.height);
+
         let items: Vec<ListItem> = self
             .nodes
             .iter()
             .enumerate()
+            .skip(self.scroll)
+            .take(viewport_height)
             .map(|(i, node)| {
                 let indent = "  ".repeat(node.depth);
                 let arrow = if node.is_leaf {
@@ -88,7 +113,18 @@ impl Widget for TestTreeWidget<'_> {
             .collect();
 
         let list = List::new(items);
-        list.render(inner, buf);
+        list.render(content_area, buf);
+
+        if show_scrollbar {
+            scroll::render_vertical_scrollbar(
+                buf,
+                inner,
+                self.scroll,
+                self.nodes.len(),
+                viewport_height,
+                self.scrollbar_style,
+            );
+        }
     }
 }
 
@@ -147,7 +183,7 @@ mod tests {
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                let widget = TestTreeWidget::new(&nodes, 0)
+                let widget = TestTreeWidget::new(&nodes, 0, 0)
                     .block(Block::default().borders(Borders::ALL).title("Tests"));
                 frame.render_widget(widget, area);
             })

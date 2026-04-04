@@ -51,6 +51,7 @@ fn main() -> Result<()> {
                     let popup_action = keys::popup_action_from_key(key);
                     app.handle_popup_action(popup_action);
                 } else if let Some(action) = keys::action_from_key(key) {
+                    let terminal_area = terminal.size()?.into();
                     if matches!(action, keys::Action::Rediscover) {
                         app.clear_status_message();
                         // Re-discover tests
@@ -59,7 +60,7 @@ fn main() -> Result<()> {
                             app.output_lines.push(format!("Found {} tests", count));
                         }
                     } else {
-                        app.handle_action(action);
+                        app.handle_action_in_area(action, terminal_area);
                     }
                 }
             }

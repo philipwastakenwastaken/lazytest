@@ -9,6 +9,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Paragraph, Widget, Wrap};
 
+use super::scroll;
+
 /// A stateless widget rendering scrollable test output.
 pub struct OutputPanelWidget<'a> {
     /// The output lines to display.
@@ -19,6 +21,8 @@ pub struct OutputPanelWidget<'a> {
     pub running: bool,
     /// Block decoration.
     pub block: Option<Block<'a>>,
+    /// Style applied to the scrollbar.
+    pub scrollbar_style: Style,
 }
 
 impl<'a> OutputPanelWidget<'a> {
@@ -29,6 +33,7 @@ impl<'a> OutputPanelWidget<'a> {
             scroll,
             running,
             block: None,
+            scrollbar_style: Style::default(),
         }
     }
 
@@ -37,10 +42,42 @@ impl<'a> OutputPanelWidget<'a> {
         self.block = Some(block);
         self
     }
+
+    /// Set the scrollbar style.
+    pub fn scrollbar_style(mut self, style: Style) -> Self {
+        self.scrollbar_style = style;
+        self
+    }
 }
 
 impl Widget for OutputPanelWidget<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        let inner = if let Some(block) = &self.block {
+            let inner = block.inner(area);
+            block.clone().render(area, buf);
+            inner
+        } else {
+            area
+        };
+
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+
+        let total_rows =
+            scroll::wrapped_row_count(self.lines.iter().map(String::as_str), inner.width);
+        let show_scrollbar =
+            scroll::needs_scrollbar(total_rows, usize::from(inner.height)) && inner.width > 1;
+        let content_area = scroll::content_area(inner, show_scrollbar);
+        let total_rows =
+            scroll::wrapped_row_count(self.lines.iter().map(String::as_str), content_area.width);
+        let scroll = scroll::scroll_offset_for_line(
+            self.lines.iter().map(String::as_str),
+            self.scroll,
+            content_area.width,
+        );
+        let scroll = scroll::clamp_scroll(scroll, total_rows, usize::from(content_area.height));
+
         let text_lines: Vec<Line> = self
             .lines
             .iter()
@@ -73,15 +110,21 @@ impl Widget for OutputPanelWidget<'_> {
             })
             .collect();
 
-        let mut paragraph = Paragraph::new(text_lines)
+        Paragraph::new(text_lines)
             .wrap(Wrap { trim: false })
-            .scroll((self.scroll as u16, 0));
+            .scroll((scroll as u16, 0))
+            .render(content_area, buf);
 
-        if let Some(block) = self.block {
-            paragraph = paragraph.block(block);
+        if show_scrollbar {
+            scroll::render_vertical_scrollbar(
+                buf,
+                inner,
+                scroll,
+                total_rows,
+                usize::from(content_area.height),
+                self.scrollbar_style,
+            );
         }
-
-        paragraph.render(area, buf);
     }
 }
 
@@ -125,5 +168,56 @@ mod tests {
                 frame.render_widget(widget, area);
             })
             .unwrap();
+    }
+
+    #[test]
+    fn renders_scrollbar_when_output_overflows() {
+        let backend = TestBackend::new(20, 5);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let lines: Vec<String> = (0..10).map(|i| format!("line {i}")).collect();
+
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let widget = OutputPanelWidget::new(&lines, 0, false)
+                    .block(Block::default().borders(Borders::ALL).title("Output"));
+                frame.render_widget(widget, area);
+            })
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let scrollbar_cells = (1..=3)
+            .map(|y| buffer[(18, y)].symbol().to_string())
+            .collect::<Vec<_>>();
+
+        assert!(scrollbar_cells.iter().any(|cell| cell == "┃"));
+        assert!(
+            scrollbar_cells
+                .iter()
+                .all(|cell| cell == "┃" || cell == "┆")
+        );
+    }
+
+    #[test]
+    fn clamps_rendered_scroll_to_bottom() {
+        let backend = TestBackend::new(20, 5);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let lines: Vec<String> = (0..10).map(|i| format!("line {i}")).collect();
+
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let widget = OutputPanelWidget::new(&lines, 99, false)
+                    .block(Block::default().borders(Borders::ALL).title("Output"));
+                frame.render_widget(widget, area);
+            })
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let row_text = |y| (1..=6).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+
+        assert_eq!(row_text(1), "line 7");
+        assert_eq!(row_text(2), "line 8");
+        assert_eq!(row_text(3), "line 9");
     }
 }

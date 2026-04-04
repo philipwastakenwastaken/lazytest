@@ -16,7 +16,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
-use self::app::App;
+use self::app::{App, FocusedPane};
 use self::widgets::command_log::CommandLogWidget;
 use self::widgets::copy_popup::CopyPopupWidget;
 use self::widgets::output_panel::OutputPanelWidget;
@@ -24,20 +24,21 @@ use self::widgets::summary_panel::SummaryPanelWidget;
 use self::widgets::test_tree::TestTreeWidget;
 
 const SUMMARY_HEIGHT: u16 = 3;
-const COMMAND_LOG_HEIGHT: u16 = 3;
+const COMMAND_LOG_HEIGHT: u16 = 5;
 const STATUS_BAR_TEXT_COLOR: Color = Color::Rgb(140, 180, 230);
+pub(crate) const FOCUS_COLOR: Color = Color::Rgb(110, 165, 110);
 const STATUS_BAR_SEPARATOR: &str = " | ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AppLayout {
-    tree: Rect,
-    summary: Rect,
-    output: Rect,
-    command_log: Rect,
-    status: Rect,
+pub(crate) struct AppLayout {
+    pub(crate) tree: Rect,
+    pub(crate) summary: Rect,
+    pub(crate) output: Rect,
+    pub(crate) command_log: Rect,
+    pub(crate) status: Rect,
 }
 
-fn app_layout(area: Rect) -> AppLayout {
+pub(crate) fn app_layout(area: Rect) -> AppLayout {
     let chunks = Layout::vertical([
         Constraint::Min(0),    // main area
         Constraint::Length(1), // status bar
@@ -67,9 +68,40 @@ fn app_layout(area: Rect) -> AppLayout {
 }
 
 fn tree_content_area(area: Rect) -> Rect {
+    pane_inner_area(area, FocusedPane::Tree)
+}
+
+pub(crate) fn pane_area(area: Rect, pane: FocusedPane) -> Rect {
+    let layout = app_layout(area);
+    match pane {
+        FocusedPane::Tree => layout.tree,
+        FocusedPane::Output => layout.output,
+        FocusedPane::CommandLog => layout.command_log,
+    }
+}
+
+pub(crate) fn pane_inner_area(area: Rect, pane: FocusedPane) -> Rect {
     Block::default()
         .borders(Borders::ALL)
-        .inner(app_layout(area).tree)
+        .inner(pane_area(area, pane))
+}
+
+pub(crate) fn pane_at_position(area: Rect, column: u16, row: u16) -> Option<FocusedPane> {
+    [
+        FocusedPane::Tree,
+        FocusedPane::Output,
+        FocusedPane::CommandLog,
+    ]
+    .into_iter()
+    .find(|pane| {
+        let rect = pane_area(area, *pane);
+        rect.width > 0
+            && rect.height > 0
+            && column >= rect.x
+            && column < rect.x.saturating_add(rect.width)
+            && row >= rect.y
+            && row < rect.y.saturating_add(rect.height)
+    })
 }
 
 pub fn tree_row_at_position(
@@ -77,6 +109,7 @@ pub fn tree_row_at_position(
     column: u16,
     row: u16,
     visible_rows: usize,
+    scroll: usize,
 ) -> Option<usize> {
     let tree_content = tree_content_area(area);
     let max_x = tree_content.x.saturating_add(tree_content.width);
@@ -86,9 +119,11 @@ pub fn tree_row_at_position(
         return None;
     }
 
-    let row_index = usize::from(row - tree_content.y);
-    let rendered_rows = visible_rows.min(usize::from(tree_content.height));
-    (row_index < rendered_rows).then_some(row_index)
+    let local_row = usize::from(row - tree_content.y);
+    let visible_count = visible_rows
+        .saturating_sub(scroll)
+        .min(usize::from(tree_content.height));
+    (local_row < visible_count).then_some(scroll + local_row)
 }
 
 /// Draw the full application UI onto the given frame.
@@ -102,8 +137,15 @@ pub fn draw(frame: &mut Frame, app: &App) {
     } else {
         " Tests "
     };
-    let tree_block = Block::default().borders(Borders::ALL).title(tree_title);
-    let tree_widget = TestTreeWidget::new(&app.visible, app.cursor).block(tree_block);
+    let tree_style = pane_style(app.is_pane_focused(FocusedPane::Tree));
+    let tree_block = Block::default()
+        .borders(Borders::ALL)
+        .title(tree_title)
+        .border_style(tree_style)
+        .title_style(tree_style);
+    let tree_widget = TestTreeWidget::new(&app.visible, app.cursor, app.tree_scroll)
+        .block(tree_block)
+        .scrollbar_style(tree_style);
     frame.render_widget(tree_widget, layout.tree);
 
     // Right top: run overview
@@ -116,16 +158,31 @@ pub fn draw(frame: &mut Frame, app: &App) {
     frame.render_widget(summary_widget, layout.summary);
 
     // Right middle: output
-    let output_block = Block::default().borders(Borders::ALL).title(" Output ");
+    let output_style = pane_style(app.is_pane_focused(FocusedPane::Output));
+    let output_block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Output ")
+        .border_style(output_style)
+        .title_style(output_style);
     let output_widget = OutputPanelWidget::new(&app.output_lines, app.output_scroll, app.running)
-        .block(output_block);
+        .block(output_block)
+        .scrollbar_style(output_style);
     frame.render_widget(output_widget, layout.output);
 
     // Right bottom: command log
+    let log_style = pane_style(app.is_pane_focused(FocusedPane::CommandLog));
     let log_block = Block::default()
         .borders(Borders::ALL)
-        .title(" Command Log ");
-    let log_widget = CommandLogWidget::new(&app.command_log).block(log_block);
+        .title(" Command Log ")
+        .border_style(log_style)
+        .title_style(log_style);
+    let log_widget = CommandLogWidget::new(
+        &app.command_log,
+        app.command_log_scroll,
+        app.command_log_follow_tail,
+    )
+    .block(log_block)
+    .scrollbar_style(log_style);
     frame.render_widget(log_widget, layout.command_log);
 
     // Status bar
@@ -140,6 +197,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if app.show_copy_popup {
         let popup_area = CopyPopupWidget::centered_rect(frame.area(), 30, 7);
         frame.render_widget(CopyPopupWidget, popup_area);
+    }
+}
+
+fn pane_style(is_focused: bool) -> Style {
+    if is_focused {
+        Style::default().fg(FOCUS_COLOR)
+    } else {
+        Style::default()
     }
 }
 
@@ -206,11 +271,11 @@ mod tests {
         let tree_content = tree_content_area(area);
 
         assert_eq!(
-            tree_row_at_position(area, tree_content.x, tree_content.y, 3),
+            tree_row_at_position(area, tree_content.x, tree_content.y, 3, 0),
             Some(0)
         );
         assert_eq!(
-            tree_row_at_position(area, tree_content.x + 1, tree_content.y + 2, 3),
+            tree_row_at_position(area, tree_content.x + 1, tree_content.y + 2, 3, 0),
             Some(2)
         );
     }
@@ -221,11 +286,11 @@ mod tests {
         let layout = app_layout(area);
 
         assert_eq!(
-            tree_row_at_position(area, layout.tree.x, layout.tree.y + 1, 3),
+            tree_row_at_position(area, layout.tree.x, layout.tree.y + 1, 3, 0),
             None
         );
         assert_eq!(
-            tree_row_at_position(area, layout.output.x, layout.output.y, 3),
+            tree_row_at_position(area, layout.output.x, layout.output.y, 3, 0),
             None
         );
     }
@@ -236,7 +301,7 @@ mod tests {
         let tree_content = tree_content_area(area);
 
         assert_eq!(
-            tree_row_at_position(area, tree_content.x, tree_content.y + 2, 2),
+            tree_row_at_position(area, tree_content.x, tree_content.y + 2, 2, 0),
             None
         );
     }
@@ -248,12 +313,23 @@ mod tests {
 
         assert!(tree_content.height > 0);
         assert_eq!(
-            tree_row_at_position(area, tree_content.x, tree_content.y, 5),
+            tree_row_at_position(area, tree_content.x, tree_content.y, 5, 0),
             Some(0)
         );
         assert_eq!(
-            tree_row_at_position(area, tree_content.x, tree_content.y + 1, 5),
+            tree_row_at_position(area, tree_content.x, tree_content.y + 1, 5, 0),
             None
+        );
+    }
+
+    #[test]
+    fn tree_row_at_position_accounts_for_scroll_offset() {
+        let area = Rect::new(0, 0, 100, 20);
+        let tree_content = tree_content_area(area);
+
+        assert_eq!(
+            tree_row_at_position(area, tree_content.x, tree_content.y + 1, 10, 3),
+            Some(4)
         );
     }
 

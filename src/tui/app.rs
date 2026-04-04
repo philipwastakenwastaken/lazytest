@@ -20,7 +20,8 @@ use crate::runner::launcher::DotnetLauncher;
 use crate::runner::{self, TestRunHandle};
 use crate::tui::clipboard::{Clipboard, SystemClipboard};
 use crate::tui::keys::{Action, PopupAction};
-use crate::tui::tree_row_at_position;
+use crate::tui::widgets::scroll;
+use crate::tui::{pane_at_position, pane_inner_area, tree_row_at_position};
 
 /// Starts a test run and returns a stream of [`TestEvent`]s for the app to consume.
 pub trait TestRunStarter {
@@ -50,6 +51,35 @@ impl TestRunStarter for AsyncTestRunStarter {
     }
 }
 
+/// A focusable main pane in the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusedPane {
+    /// The test tree on the left.
+    Tree,
+    /// The output panel in the upper-right.
+    Output,
+    /// The command log at the bottom-right.
+    CommandLog,
+}
+
+impl FocusedPane {
+    fn next(self) -> Self {
+        match self {
+            Self::Tree => Self::Output,
+            Self::Output => Self::CommandLog,
+            Self::CommandLog => Self::Tree,
+        }
+    }
+
+    fn previous(self) -> Self {
+        match self {
+            Self::Tree => Self::CommandLog,
+            Self::Output => Self::Tree,
+            Self::CommandLog => Self::Output,
+        }
+    }
+}
+
 /// The main application state.
 pub struct App {
     /// The test namespace tree with statuses.
@@ -60,6 +90,8 @@ pub struct App {
     pub cursor: usize,
     /// Cached flattened visible nodes (rebuilt on expand/collapse).
     pub visible: Vec<FlatNode>,
+    /// The first visible row in the tree viewport.
+    pub tree_scroll: usize,
     /// Lines of test output shown in the right panel.
     pub output_lines: Vec<String>,
     /// Scroll offset for the output panel.
@@ -74,6 +106,12 @@ pub struct App {
     pub status_message: Option<String>,
     /// Shell commands executed by the dotnet client (displayed in the command log panel).
     pub command_log: Vec<String>,
+    /// Scroll offset for the command log panel.
+    pub command_log_scroll: usize,
+    /// Whether the command log should stay pinned to the newest entry.
+    pub command_log_follow_tail: bool,
+    /// The currently focused main pane.
+    pub focused_pane: FocusedPane,
     /// Whether the copy popup is currently visible.
     pub show_copy_popup: bool,
     /// Starts new test runs for the selected node.
@@ -143,6 +181,7 @@ impl App {
             expanded,
             cursor: 0,
             visible,
+            tree_scroll: 0,
             output_lines: Vec::new(),
             output_scroll: 0,
             running: false,
@@ -150,6 +189,9 @@ impl App {
             project_dir,
             status_message: None,
             command_log: Vec::new(),
+            command_log_scroll: 0,
+            command_log_follow_tail: true,
+            focused_pane: FocusedPane::Tree,
             show_copy_popup: false,
             test_run_starter,
             clipboard,
@@ -160,21 +202,44 @@ impl App {
         }
     }
 
-    /// Dispatch a user action to the appropriate handler.
+    /// Dispatch a user action using a default viewport size.
+    ///
+    /// This preserves the simple action API for tests and non-rendering callers.
     pub fn handle_action(&mut self, action: Action) {
+        self.handle_action_in_area(action, Rect::new(0, 0, 100, 20));
+    }
+
+    /// Dispatch a user action to the appropriate handler for a specific terminal area.
+    pub fn handle_action_in_area(&mut self, action: Action, area: Rect) {
         self.clear_status_message();
         match action {
             Action::Quit => self.should_quit = true,
-            Action::MoveUp => self.move_up(),
-            Action::MoveDown => self.move_down(),
-            Action::ToggleExpand => self.toggle_expand(),
-            Action::CollapseOrParent => self.collapse_or_parent(),
-            Action::RunTests => self.run_selected(),
+            Action::MoveUp => self.move_up_action(area),
+            Action::MoveDown => self.move_down_action(area),
+            Action::FocusPrev => self.focus_prev(),
+            Action::FocusNext => self.focus_next(),
+            Action::ToggleExpand => {
+                if self.focused_pane == FocusedPane::Tree {
+                    self.toggle_expand();
+                    self.ensure_tree_cursor_visible(area);
+                }
+            }
+            Action::CollapseOrParent => {
+                if self.focused_pane == FocusedPane::Tree {
+                    self.collapse_or_parent();
+                    self.ensure_tree_cursor_visible(area);
+                }
+            }
+            Action::RunTests => {
+                if self.focused_pane == FocusedPane::Tree {
+                    self.run_selected();
+                }
+            }
             Action::OpenCopyPopup => self.open_copy_popup(),
-            Action::GoTop => self.go_top(),
-            Action::GoBottom => self.go_bottom(),
-            Action::ScrollOutputUp => self.scroll_output_up(),
-            Action::ScrollOutputDown => self.scroll_output_down(),
+            Action::GoTop => self.go_top_action(area),
+            Action::GoBottom => self.go_bottom_action(area),
+            Action::PageUp => self.page_up(area),
+            Action::PageDown => self.page_down(area),
             Action::Rediscover => {} // handled in main loop
         }
     }
@@ -216,14 +281,30 @@ impl App {
             return;
         }
 
-        if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+        let Some(pane) = pane_at_position(area, mouse.column, mouse.row) else {
             return;
-        }
+        };
 
         self.clear_status_message();
+        self.focused_pane = pane;
 
-        if let Some(row) = tree_row_at_position(area, mouse.column, mouse.row, self.visible.len()) {
-            self.select_visible_row(row);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if pane == FocusedPane::Tree {
+                    if let Some(row) = tree_row_at_position(
+                        area,
+                        mouse.column,
+                        mouse.row,
+                        self.visible.len(),
+                        self.tree_scroll,
+                    ) {
+                        self.select_visible_row(row);
+                    }
+                }
+            }
+            MouseEventKind::ScrollUp => self.scroll_pane_up(pane, area, 3),
+            MouseEventKind::ScrollDown => self.scroll_pane_down(pane, area, 3),
+            _ => {}
         }
     }
 
@@ -422,6 +503,244 @@ impl App {
         self.output_scroll = (self.output_scroll + 10).min(max);
     }
 
+    /// Returns whether the given pane should display the active focus styling.
+    pub fn is_pane_focused(&self, pane: FocusedPane) -> bool {
+        !self.show_copy_popup && self.focused_pane == pane
+    }
+
+    fn focus_prev(&mut self) {
+        self.focused_pane = self.focused_pane.previous();
+    }
+
+    fn focus_next(&mut self) {
+        self.focused_pane = self.focused_pane.next();
+    }
+
+    fn move_up_action(&mut self, area: Rect) {
+        match self.focused_pane {
+            FocusedPane::Tree => {
+                self.move_tree_up(1);
+                self.ensure_tree_cursor_visible(area);
+            }
+            FocusedPane::Output => self.scroll_output_up_by(area, 1),
+            FocusedPane::CommandLog => self.scroll_command_log_up(area, 1),
+        }
+    }
+
+    fn move_down_action(&mut self, area: Rect) {
+        match self.focused_pane {
+            FocusedPane::Tree => {
+                self.move_tree_down(1);
+                self.ensure_tree_cursor_visible(area);
+            }
+            FocusedPane::Output => self.scroll_output_down_by(area, 1),
+            FocusedPane::CommandLog => self.scroll_command_log_down(area, 1),
+        }
+    }
+
+    fn go_top_action(&mut self, area: Rect) {
+        match self.focused_pane {
+            FocusedPane::Tree => {
+                self.go_top();
+                self.ensure_tree_cursor_visible(area);
+            }
+            FocusedPane::Output => self.output_scroll = 0,
+            FocusedPane::CommandLog => {
+                self.command_log_scroll = 0;
+                self.command_log_follow_tail = false;
+            }
+        }
+    }
+
+    fn go_bottom_action(&mut self, area: Rect) {
+        match self.focused_pane {
+            FocusedPane::Tree => {
+                self.go_bottom();
+                self.ensure_tree_cursor_visible(area);
+            }
+            FocusedPane::Output => self.output_scroll = self.max_output_scroll_index(area),
+            FocusedPane::CommandLog => {
+                self.command_log_scroll = self.effective_command_log_scroll(area);
+                self.command_log_follow_tail = true;
+            }
+        }
+    }
+
+    fn page_up(&mut self, area: Rect) {
+        let amount = self.page_step(area);
+        self.scroll_pane_up(self.focused_pane, area, amount);
+    }
+
+    fn page_down(&mut self, area: Rect) {
+        let amount = self.page_step(area);
+        self.scroll_pane_down(self.focused_pane, area, amount);
+    }
+
+    fn page_step(&self, area: Rect) -> usize {
+        usize::from(pane_inner_area(area, self.focused_pane).height)
+            .saturating_sub(1)
+            .max(1)
+    }
+
+    fn move_tree_up(&mut self, amount: usize) {
+        self.cursor = self.cursor.saturating_sub(amount);
+    }
+
+    fn move_tree_down(&mut self, amount: usize) {
+        if !self.visible.is_empty() {
+            self.cursor = self
+                .cursor
+                .saturating_add(amount)
+                .min(self.visible.len() - 1);
+        }
+    }
+
+    fn ensure_tree_cursor_visible(&mut self, area: Rect) {
+        let viewport = usize::from(pane_inner_area(area, FocusedPane::Tree).height);
+        if viewport == 0 {
+            return;
+        }
+
+        if self.cursor < self.tree_scroll {
+            self.tree_scroll = self.cursor;
+        } else if self.cursor >= self.tree_scroll + viewport {
+            self.tree_scroll = self.cursor + 1 - viewport;
+        }
+
+        self.tree_scroll = self.tree_scroll.min(self.tree_max_scroll(area));
+    }
+
+    fn tree_max_scroll(&self, area: Rect) -> usize {
+        self.visible
+            .len()
+            .saturating_sub(usize::from(pane_inner_area(area, FocusedPane::Tree).height).max(1))
+    }
+
+    fn output_metrics(&self, area: Rect) -> (u16, usize, usize) {
+        let inner = pane_inner_area(area, FocusedPane::Output);
+        if inner.width == 0 || inner.height == 0 {
+            return (1, 0, 0);
+        }
+
+        let total_rows =
+            scroll::wrapped_row_count(self.output_lines.iter().map(String::as_str), inner.width);
+        let show_scrollbar =
+            scroll::needs_scrollbar(total_rows, usize::from(inner.height)) && inner.width > 1;
+        let content_area = scroll::content_area(inner, show_scrollbar);
+        let total_rows = scroll::wrapped_row_count(
+            self.output_lines.iter().map(String::as_str),
+            content_area.width,
+        );
+        let viewport_rows = usize::from(content_area.height);
+        let max_scroll_rows = scroll::max_scroll(total_rows, viewport_rows);
+
+        (content_area.width, viewport_rows, max_scroll_rows)
+    }
+
+    fn max_output_scroll_index(&self, area: Rect) -> usize {
+        let (width, viewport_rows, max_scroll_rows) = self.output_metrics(area);
+        if self.output_lines.is_empty() || viewport_rows == 0 {
+            return 0;
+        }
+
+        let mut row_offset = 0;
+        let mut max_index = 0;
+        for (i, line) in self.output_lines.iter().enumerate() {
+            if row_offset > max_scroll_rows {
+                break;
+            }
+            max_index = i;
+            row_offset += scroll::wrapped_rows(line, width);
+        }
+
+        max_index
+    }
+
+    fn effective_output_scroll(&self, area: Rect) -> usize {
+        self.output_scroll.min(self.max_output_scroll_index(area))
+    }
+
+    fn scroll_output_up_by(&mut self, area: Rect, amount: usize) {
+        self.output_scroll = self.effective_output_scroll(area).saturating_sub(amount);
+    }
+
+    fn scroll_output_down_by(&mut self, area: Rect, amount: usize) {
+        let max = self.max_output_scroll_index(area);
+        self.output_scroll = self
+            .effective_output_scroll(area)
+            .saturating_add(amount)
+            .min(max);
+    }
+
+    fn scroll_pane_up(&mut self, pane: FocusedPane, area: Rect, amount: usize) {
+        match pane {
+            FocusedPane::Tree => {
+                self.move_tree_up(amount);
+                self.ensure_tree_cursor_visible(area);
+            }
+            FocusedPane::Output => self.scroll_output_up_by(area, amount),
+            FocusedPane::CommandLog => self.scroll_command_log_up(area, amount),
+        }
+    }
+
+    fn scroll_pane_down(&mut self, pane: FocusedPane, area: Rect, amount: usize) {
+        match pane {
+            FocusedPane::Tree => {
+                self.move_tree_down(amount);
+                self.ensure_tree_cursor_visible(area);
+            }
+            FocusedPane::Output => self.scroll_output_down_by(area, amount),
+            FocusedPane::CommandLog => self.scroll_command_log_down(area, amount),
+        }
+    }
+
+    fn command_log_metrics(&self, area: Rect) -> (usize, usize) {
+        let inner = pane_inner_area(area, FocusedPane::CommandLog);
+        if inner.width == 0 || inner.height == 0 {
+            return (0, 0);
+        }
+
+        let total_rows =
+            scroll::wrapped_row_count(self.command_log.iter().map(String::as_str), inner.width);
+        let show_scrollbar =
+            scroll::needs_scrollbar(total_rows, usize::from(inner.height)) && inner.width > 1;
+        let content_area = scroll::content_area(inner, show_scrollbar);
+        let total_rows = scroll::wrapped_row_count(
+            self.command_log.iter().map(String::as_str),
+            content_area.width,
+        );
+        (total_rows, usize::from(content_area.height))
+    }
+
+    fn effective_command_log_scroll(&self, area: Rect) -> usize {
+        let (total_rows, viewport_rows) = self.command_log_metrics(area);
+        if self.command_log_follow_tail {
+            scroll::max_scroll(total_rows, viewport_rows)
+        } else {
+            scroll::clamp_scroll(self.command_log_scroll, total_rows, viewport_rows)
+        }
+    }
+
+    fn scroll_command_log_up(&mut self, area: Rect, amount: usize) {
+        let (total_rows, viewport_rows) = self.command_log_metrics(area);
+        let next = self
+            .effective_command_log_scroll(area)
+            .saturating_sub(amount);
+        self.command_log_scroll = next;
+        self.command_log_follow_tail = next == scroll::max_scroll(total_rows, viewport_rows);
+    }
+
+    fn scroll_command_log_down(&mut self, area: Rect, amount: usize) {
+        let (total_rows, viewport_rows) = self.command_log_metrics(area);
+        let max = scroll::max_scroll(total_rows, viewport_rows);
+        let next = self
+            .effective_command_log_scroll(area)
+            .saturating_add(amount)
+            .min(max);
+        self.command_log_scroll = next;
+        self.command_log_follow_tail = next == max;
+    }
+
     /// Rebuild the visible node list from the tree and expanded set.
     pub fn refresh_visible(&mut self) {
         self.visible = self.tree.flatten_visible(&self.expanded);
@@ -429,6 +748,7 @@ impl App {
         if !self.visible.is_empty() && self.cursor >= self.visible.len() {
             self.cursor = self.visible.len() - 1;
         }
+        self.tree_scroll = self.tree_scroll.min(self.visible.len().saturating_sub(1));
     }
 
     fn select_visible_row(&mut self, row: usize) {
@@ -598,7 +918,7 @@ mod tests {
     fn left_click_for_row(area: Rect, target_row: usize, visible_rows: usize) -> MouseEvent {
         for row in area.y..area.y.saturating_add(area.height) {
             for column in area.x..area.x.saturating_add(area.width) {
-                if crate::tui::tree_row_at_position(area, column, row, visible_rows)
+                if crate::tui::tree_row_at_position(area, column, row, visible_rows, 0)
                     == Some(target_row)
                 {
                     return MouseEvent {
@@ -614,12 +934,18 @@ mod tests {
         panic!("no click target found for row {target_row}");
     }
 
+    fn test_area() -> Rect {
+        Rect::new(0, 0, 100, 20)
+    }
+
     #[test]
     fn initial_state() {
         let app = test_app();
         assert_eq!(app.cursor, 0);
         assert!(!app.should_quit);
         assert!(!app.running);
+        assert_eq!(app.focused_pane, FocusedPane::Tree);
+        assert!(app.command_log_follow_tail);
         // Only top-level nodes visible
         assert_eq!(app.visible.len(), 2);
     }
@@ -693,18 +1019,19 @@ mod tests {
     #[test]
     fn handle_mouse_selects_clicked_row() {
         let mut app = test_app();
-        let area = Rect::new(0, 0, 100, 20);
+        let area = test_area();
         let click = left_click_for_row(area, 1, app.visible.len());
 
         app.handle_mouse(click, area);
 
         assert_eq!(app.cursor, 1);
+        assert_eq!(app.focused_pane, FocusedPane::Tree);
     }
 
     #[test]
     fn handle_mouse_ignores_clicks_outside_tree() {
         let mut app = test_app();
-        let area = Rect::new(0, 0, 100, 20);
+        let area = test_area();
         app.cursor = 1;
 
         app.handle_mouse(
@@ -723,7 +1050,7 @@ mod tests {
     #[test]
     fn handle_mouse_ignores_non_left_clicks() {
         let mut app = test_app();
-        let area = Rect::new(0, 0, 100, 20);
+        let area = test_area();
 
         app.handle_mouse(
             MouseEvent {
@@ -741,7 +1068,7 @@ mod tests {
     #[test]
     fn handle_mouse_ignores_clicks_while_popup_is_open() {
         let mut app = test_app();
-        let area = Rect::new(0, 0, 100, 20);
+        let area = test_area();
         let click = left_click_for_row(area, 1, app.visible.len());
         app.show_copy_popup = true;
 
@@ -771,7 +1098,7 @@ mod tests {
     #[test]
     fn handle_action_quit() {
         let mut app = test_app();
-        app.handle_action(Action::Quit);
+        app.handle_action_in_area(Action::Quit, test_area());
         assert!(app.should_quit);
     }
 
@@ -827,8 +1154,89 @@ mod tests {
     fn open_copy_popup_sets_flag() {
         let mut app = test_app();
         assert!(!app.show_copy_popup);
-        app.handle_action(Action::OpenCopyPopup);
+        app.handle_action_in_area(Action::OpenCopyPopup, test_area());
         assert!(app.show_copy_popup);
+    }
+
+    #[test]
+    fn focus_navigation_cycles_between_main_panes() {
+        let mut app = test_app();
+        let area = test_area();
+
+        app.handle_action_in_area(Action::FocusNext, area);
+        assert_eq!(app.focused_pane, FocusedPane::Output);
+        app.handle_action_in_area(Action::FocusNext, area);
+        assert_eq!(app.focused_pane, FocusedPane::CommandLog);
+        app.handle_action_in_area(Action::FocusNext, area);
+        assert_eq!(app.focused_pane, FocusedPane::Tree);
+        app.handle_action_in_area(Action::FocusPrev, area);
+        assert_eq!(app.focused_pane, FocusedPane::CommandLog);
+    }
+
+    #[test]
+    fn output_focus_routes_move_keys_to_output_scroll() {
+        let mut app = test_app();
+        let area = test_area();
+        app.focused_pane = FocusedPane::Output;
+        for i in 0..20 {
+            app.output_lines.push(format!("line {i}"));
+        }
+
+        app.handle_action_in_area(Action::MoveDown, area);
+        app.handle_action_in_area(Action::MoveDown, area);
+        app.handle_action_in_area(Action::MoveUp, area);
+
+        assert_eq!(app.output_scroll, 1);
+    }
+
+    #[test]
+    fn output_focus_stops_scrolling_at_bottom() {
+        let mut app = test_app();
+        let area = test_area();
+        app.focused_pane = FocusedPane::Output;
+        for i in 0..20 {
+            app.output_lines.push(format!("line {i}"));
+        }
+
+        for _ in 0..50 {
+            app.handle_action_in_area(Action::MoveDown, area);
+        }
+
+        assert_eq!(app.output_scroll, app.max_output_scroll_index(area));
+    }
+
+    #[test]
+    fn mouse_scroll_focuses_hovered_output_pane() {
+        let mut app = test_app();
+        let area = test_area();
+        let output = crate::tui::pane_area(area, FocusedPane::Output);
+        for i in 0..20 {
+            app.output_lines.push(format!("line {i}"));
+        }
+
+        app.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: output.x + 1,
+                row: output.y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            area,
+        );
+
+        assert_eq!(app.focused_pane, FocusedPane::Output);
+        assert_eq!(app.output_scroll, 3);
+    }
+
+    #[test]
+    fn popup_suppresses_visible_pane_focus() {
+        let mut app = test_app();
+        app.focused_pane = FocusedPane::Output;
+        app.show_copy_popup = true;
+
+        assert!(!app.is_pane_focused(FocusedPane::Tree));
+        assert!(!app.is_pane_focused(FocusedPane::Output));
+        assert!(!app.is_pane_focused(FocusedPane::CommandLog));
     }
 
     #[test]

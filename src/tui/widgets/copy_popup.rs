@@ -5,6 +5,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget};
 
+use crate::tui::FOCUS_COLOR;
+
 /// A centered floating popup that shows copy options.
 pub struct CopyPopupWidget;
 
@@ -26,6 +28,8 @@ impl Widget for CopyPopupWidget {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(" Copy ")
+            .border_style(Style::default().fg(FOCUS_COLOR))
+            .title_style(Style::default().fg(FOCUS_COLOR))
             .style(Style::default().bg(Color::Black));
 
         let key_style = Style::default()
