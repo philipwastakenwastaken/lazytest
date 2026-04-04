@@ -123,6 +123,21 @@ impl TestNode {
         result
     }
 
+    /// Flatten leaves matching a predicate together with the ancestor
+    /// namespaces needed to show them in context.
+    pub fn flatten_matching_visible<F>(&self, predicate: F) -> Vec<FlatNode>
+    where
+        F: Fn(&str, &TestNode) -> bool,
+    {
+        let mut result = Vec::new();
+        if let TestNode::Namespace(children) = self {
+            for (name, child) in children {
+                Self::flatten_matching_recursive(child, name, name, 0, &predicate, &mut result);
+            }
+        }
+        result
+    }
+
     /// Flatten only tests whose full FQN matches `filter`, along with the
     /// ancestor namespaces needed to show those matches in context.
     pub fn flatten_filtered_visible(&self, filter: &str) -> Vec<FlatNode> {
@@ -131,20 +146,7 @@ impl TestNode {
             return self.flatten_visible(&HashSet::new());
         }
 
-        let mut result = Vec::new();
-        if let TestNode::Namespace(children) = self {
-            for (name, child) in children {
-                Self::flatten_filtered_recursive(
-                    child,
-                    name,
-                    name,
-                    0,
-                    &normalized_filter,
-                    &mut result,
-                );
-            }
-        }
-        result
+        self.flatten_matching_visible(|fqn, _node| fqn.to_lowercase().contains(&normalized_filter))
     }
 
     fn flatten_recursive(
@@ -195,17 +197,20 @@ impl TestNode {
         }
     }
 
-    fn flatten_filtered_recursive(
+    fn flatten_matching_recursive<F>(
         node: &TestNode,
         name: &str,
         fqn: &str,
         depth: usize,
-        filter: &str,
+        predicate: &F,
         out: &mut Vec<FlatNode>,
-    ) -> bool {
+    ) -> bool
+    where
+        F: Fn(&str, &TestNode) -> bool,
+    {
         match node {
             TestNode::Test(status) => {
-                if fqn.to_lowercase().contains(filter) {
+                if predicate(fqn, node) {
                     out.push(FlatNode {
                         depth,
                         name: name.to_owned(),
@@ -225,12 +230,12 @@ impl TestNode {
 
                 for (child_name, child_node) in children {
                     let child_fqn = format!("{fqn}.{child_name}");
-                    has_match |= Self::flatten_filtered_recursive(
+                    has_match |= Self::flatten_matching_recursive(
                         child_node,
                         child_name,
                         &child_fqn,
                         depth + 1,
-                        filter,
+                        predicate,
                         &mut child_rows,
                     );
                 }
@@ -592,6 +597,23 @@ mod tests {
                 .map(|node| node.fqn.as_str())
                 .collect::<Vec<_>>(),
             vec!["Company.Project", "Company.Project.Area.Test1"]
+        );
+    }
+
+    #[test]
+    fn flatten_matching_visible_can_select_failed_leaves() {
+        let mut tree = sample_tree();
+        tree.set_status("A.B.Test2", TestStatus::Failed);
+        tree.set_status("A.C.Test3", TestStatus::Passed);
+
+        let flat = tree
+            .flatten_matching_visible(|_fqn, node| node.aggregate_status() == TestStatus::Failed);
+
+        assert_eq!(
+            flat.iter()
+                .map(|node| node.fqn.as_str())
+                .collect::<Vec<_>>(),
+            vec!["A", "A.B", "A.B.Test2"]
         );
     }
 

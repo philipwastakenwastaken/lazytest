@@ -125,6 +125,8 @@ pub struct App {
     filter_query: String,
     /// Whether the footer is currently editing the filter query.
     filter_editing: bool,
+    /// Whether the tree is narrowed to failed tests and their ancestors.
+    failures_only_mode: bool,
     /// All test names accumulated so far during background discovery.
     discovered_test_names: Vec<String>,
     /// Animation frame for the startup discovery indicator.
@@ -143,8 +145,10 @@ pub struct App {
     test_thread: Option<JoinHandle<()>>,
     /// Receiver for test events from the background runner.
     test_rx: Option<mpsc::Receiver<TestEvent>>,
-    /// FQN of the subtree being run (for cleanup on finish).
-    run_fqn: Option<String>,
+    /// Exact test FQNs being executed by the current run.
+    run_target_fqns: Option<Vec<String>>,
+    /// Failed test FQNs from the last completed run.
+    last_run_failed_tests: Option<Vec<String>>,
     /// Index of the first test result line (`✓`/`✗`) in `output_lines`.
     first_result_line: Option<usize>,
 }
@@ -219,6 +223,7 @@ impl App {
             show_copy_popup: false,
             filter_query: String::new(),
             filter_editing: false,
+            failures_only_mode: false,
             discovered_test_names: Vec::new(),
             discovery_indicator_frame: 0,
             known_root_namespaces: HashSet::new(),
@@ -228,7 +233,8 @@ impl App {
             discovery_thread: None,
             test_thread: None,
             test_rx: None,
-            run_fqn: None,
+            run_target_fqns: None,
+            last_run_failed_tests: None,
             first_result_line: None,
         }
     }
@@ -250,13 +256,13 @@ impl App {
             Action::FocusPrev => self.focus_prev(),
             Action::FocusNext => self.focus_next(),
             Action::ToggleExpand => {
-                if self.focused_pane == FocusedPane::Tree && !self.has_active_filter() {
+                if self.focused_pane == FocusedPane::Tree && !self.has_derived_tree_view() {
                     self.toggle_expand();
                     self.ensure_tree_cursor_visible(area);
                 }
             }
             Action::CollapseOrParent => {
-                if self.focused_pane == FocusedPane::Tree && !self.has_active_filter() {
+                if self.focused_pane == FocusedPane::Tree && !self.has_derived_tree_view() {
                     self.collapse_or_parent();
                     self.ensure_tree_cursor_visible(area);
                 }
@@ -266,6 +272,8 @@ impl App {
                     self.run_selected();
                 }
             }
+            Action::ToggleFailuresOnly => self.toggle_failures_only(),
+            Action::RerunFailed => self.rerun_failed(),
             Action::OpenCopyPopup => self.open_copy_popup(),
             Action::GoTop => self.go_top_action(area),
             Action::GoBottom => self.go_bottom_action(area),
@@ -283,6 +291,11 @@ impl App {
     /// Return whether a non-empty test filter is currently applied.
     pub fn has_active_filter(&self) -> bool {
         !self.filter_query.is_empty()
+    }
+
+    /// Return whether the failures-only tree mode is active.
+    pub fn failures_only_enabled(&self) -> bool {
+        self.failures_only_mode
     }
 
     /// Return whether the filter footer should currently be visible.
@@ -522,39 +535,18 @@ impl App {
         let fqn = node.fqn.clone();
         let is_leaf = node.is_leaf;
 
-        // Build the filter string for dotnet test
+        let target_fqns = self.selected_run_targets(&fqn, is_leaf);
         let filter = if is_leaf {
             Some(format!("FullyQualifiedName={fqn}"))
         } else {
             Some(format!("FullyQualifiedName~{fqn}"))
         };
-
-        match self
-            .test_run_starter
-            .start(self.project_dir.clone(), filter)
-        {
-            Ok(handle) => {
-                self.run_fqn = Some(fqn.clone());
-                self.set_subtree_status(&fqn, TestStatus::Running);
-                self.refresh_visible();
-
-                self.output_lines.clear();
-                self.output_scroll = 0;
-                self.first_result_line = None;
-                self.output_lines.push(format!("Running tests: {fqn}"));
-                self.output_lines.push(String::new());
-
-                self.test_rx = Some(handle.receiver);
-                self.test_thread = handle.join_handle;
-                self.running = true;
-            }
-            Err(e) => {
-                self.output_lines.clear();
-                self.output_lines
-                    .push(format!("Failed to start tests for {fqn}: {e}"));
-                self.output_scroll = self.output_lines.len().saturating_sub(1);
-            }
-        }
+        self.start_test_run(
+            target_fqns,
+            filter,
+            format!("Running tests: {fqn}"),
+            format!("Failed to start tests for {fqn}"),
+        );
     }
 
     /// Serialize the current output panel contents for clipboard use.
@@ -594,6 +586,7 @@ impl App {
                 self.command_log.push(cmd);
             }
             TestEvent::Finished => {
+                self.last_run_failed_tests = Some(self.snapshot_failed_run_targets());
                 self.reset_stale_running();
                 self.running = false;
                 self.test_thread = None;
@@ -1043,6 +1036,10 @@ impl App {
         self.refresh_visible_preserving_selection();
     }
 
+    fn has_derived_tree_view(&self) -> bool {
+        self.has_active_filter() || self.failures_only_mode
+    }
+
     fn refresh_visible_preserving_selection(&mut self) {
         let selected_fqn = self.selected_node_text();
         self.refresh_visible();
@@ -1090,8 +1087,25 @@ impl App {
 
     /// Rebuild the visible node list from the tree and expanded set.
     pub fn refresh_visible(&mut self) {
-        self.visible = if self.has_active_filter() {
-            self.tree.flatten_filtered_visible(&self.filter_query)
+        let normalized_filter = self.filter_query.trim().to_lowercase();
+        let failures_only = self.failures_only_mode;
+        let running_targets: HashSet<String> = self
+            .run_target_fqns
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+        self.visible = if self.has_derived_tree_view() {
+            self.tree.flatten_matching_visible(|fqn, node| {
+                let text_matches =
+                    normalized_filter.is_empty() || fqn.to_lowercase().contains(&normalized_filter);
+                let failure_matches = !failures_only
+                    || node.aggregate_status() == TestStatus::Failed
+                    || (node.aggregate_status() == TestStatus::Running
+                        && running_targets.contains(fqn));
+                text_matches && failure_matches
+            })
         } else {
             self.tree.flatten_visible(&self.expanded)
         };
@@ -1124,6 +1138,11 @@ impl App {
         self.show_copy_popup = true;
     }
 
+    fn toggle_failures_only(&mut self) {
+        self.failures_only_mode = !self.failures_only_mode;
+        self.refresh_visible_preserving_selection();
+    }
+
     /// Return the FQN of the currently selected node, if any.
     pub fn selected_node_text(&self) -> Option<String> {
         self.visible.get(self.cursor).map(|node| node.fqn.clone())
@@ -1151,13 +1170,136 @@ impl App {
         }
     }
 
-    fn set_subtree_status(&mut self, fqn: &str, status: TestStatus) {
-        if let Some(subtree) = self.tree.find(fqn) {
-            let test_fqns = subtree.get_all_test_fqns(fqn);
-            for test_fqn in &test_fqns {
-                self.tree.set_status(test_fqn, status);
+    fn set_test_statuses(&mut self, test_fqns: &[String], status: TestStatus) {
+        for test_fqn in test_fqns {
+            self.tree.set_status(test_fqn, status);
+        }
+    }
+
+    fn selected_run_targets(&self, fqn: &str, is_leaf: bool) -> Vec<String> {
+        if is_leaf {
+            vec![fqn.to_string()]
+        } else {
+            self.tree
+                .find(fqn)
+                .map(|subtree| subtree.get_all_test_fqns(fqn))
+                .unwrap_or_default()
+        }
+    }
+
+    fn start_test_run(
+        &mut self,
+        mut target_fqns: Vec<String>,
+        filter: Option<String>,
+        heading: String,
+        failure_prefix: String,
+    ) {
+        target_fqns.sort();
+        target_fqns.dedup();
+        if target_fqns.is_empty() {
+            self.status_message = Some("No tests to run".to_string());
+            return;
+        }
+
+        match self
+            .test_run_starter
+            .start(self.project_dir.clone(), filter)
+        {
+            Ok(handle) => {
+                self.run_target_fqns = Some(target_fqns.clone());
+                self.set_test_statuses(&target_fqns, TestStatus::Running);
+                self.refresh_visible();
+
+                self.output_lines.clear();
+                self.output_scroll = 0;
+                self.first_result_line = None;
+                self.output_lines.push(heading);
+                self.output_lines.push(String::new());
+
+                self.test_rx = Some(handle.receiver);
+                self.test_thread = handle.join_handle;
+                self.running = true;
+            }
+            Err(e) => {
+                self.output_lines.clear();
+                self.output_lines.push(format!("{failure_prefix}: {e}"));
+                self.output_scroll = self.output_lines.len().saturating_sub(1);
             }
         }
+    }
+
+    fn rerun_failed(&mut self) {
+        if !self.tests_ready {
+            self.status_message = Some(if self.discovery_in_progress {
+                "Wait for discovery to finish".to_string()
+            } else {
+                "Test discovery is not ready".to_string()
+            });
+            return;
+        }
+
+        if self.running {
+            return;
+        }
+
+        let Some(target_fqns) = self.last_run_failed_tests.clone() else {
+            self.status_message = Some("No completed run to rerun failures from".to_string());
+            return;
+        };
+
+        if target_fqns.is_empty() {
+            self.status_message = Some("Last run had no failed tests".to_string());
+            return;
+        }
+
+        let count = target_fqns.len();
+        let heading = if count == 1 {
+            format!("Re-running failed test: {}", target_fqns[0])
+        } else {
+            format!("Re-running {count} failed tests")
+        };
+        self.start_test_run(
+            target_fqns.clone(),
+            Self::exact_filter_for_tests(&target_fqns),
+            heading,
+            "Failed to rerun failed tests".to_string(),
+        );
+    }
+
+    fn exact_filter_for_tests(test_fqns: &[String]) -> Option<String> {
+        if test_fqns.is_empty() {
+            None
+        } else {
+            let mut normalized = test_fqns.to_vec();
+            normalized.sort();
+            normalized.dedup();
+            Some(
+                normalized
+                    .iter()
+                    .map(|fqn| format!("FullyQualifiedName={fqn}"))
+                    .collect::<Vec<_>>()
+                    .join("|"),
+            )
+        }
+    }
+
+    fn snapshot_failed_run_targets(&self) -> Vec<String> {
+        let Some(target_fqns) = self.run_target_fqns.as_ref() else {
+            return Vec::new();
+        };
+
+        let mut failed = target_fqns
+            .iter()
+            .filter(|fqn| {
+                self.tree
+                    .find(fqn)
+                    .is_some_and(|node| node.aggregate_status() == TestStatus::Failed)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        failed.sort();
+        failed.dedup();
+        failed
     }
 
     /// Reset any tests still marked `Running` back to `NotRun`.
@@ -1165,17 +1307,13 @@ impl App {
     /// Called when a test run finishes to handle tests that never reported
     /// a result (e.g. due to output parsing gaps or process errors).
     fn reset_stale_running(&mut self) {
-        let Some(fqn) = self.run_fqn.take() else {
+        let Some(test_fqns) = self.run_target_fqns.take() else {
             return;
         };
-        let Some(subtree) = self.tree.find(&fqn) else {
-            return;
-        };
-        let test_fqns = subtree.get_all_test_fqns(&fqn);
         for test_fqn in &test_fqns {
-            if let Some(node) = self.tree.find(&test_fqn) {
+            if let Some(node) = self.tree.find(test_fqn) {
                 if node.aggregate_status() == TestStatus::Running {
-                    self.tree.set_status(&test_fqn, TestStatus::NotRun);
+                    self.tree.set_status(test_fqn, TestStatus::NotRun);
                 }
             }
         }
@@ -1241,6 +1379,32 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct RecordingTestRunStarter {
+        starts: RefCell<Vec<(PathBuf, Option<String>)>>,
+    }
+
+    impl RecordingTestRunStarter {
+        fn filters(&self) -> Vec<Option<String>> {
+            self.starts
+                .borrow()
+                .iter()
+                .map(|(_project_dir, filter)| filter.clone())
+                .collect()
+        }
+    }
+
+    impl TestRunStarter for RecordingTestRunStarter {
+        fn start(&self, project_dir: PathBuf, filter: Option<String>) -> io::Result<TestRunHandle> {
+            self.starts.borrow_mut().push((project_dir, filter));
+            let (_tx, rx) = mpsc::channel();
+            Ok(TestRunHandle {
+                receiver: rx,
+                join_handle: None,
+            })
+        }
+    }
+
     fn test_app() -> App {
         let names = vec![
             "A.B.Test1".to_string(),
@@ -1250,6 +1414,22 @@ mod tests {
         ];
         let tree = TestNode::new(&names);
         App::new(tree, PathBuf::from("/tmp"))
+    }
+
+    fn test_app_with_run_starter(test_run_starter: Rc<dyn TestRunStarter>) -> App {
+        let names = vec![
+            "A.B.Test1".to_string(),
+            "A.B.Test2".to_string(),
+            "A.C.Test3".to_string(),
+            "D.Test4".to_string(),
+        ];
+        let tree = TestNode::new(&names);
+        App::with_services(
+            tree,
+            PathBuf::from("/tmp"),
+            test_run_starter,
+            Rc::new(RecordingClipboard::default()),
+        )
     }
 
     fn test_app_with_clipboard(clipboard: Rc<dyn Clipboard>) -> App {
@@ -1406,6 +1586,134 @@ mod tests {
             Some("Test discovery is not ready")
         );
         assert!(!app.running);
+    }
+
+    #[test]
+    fn failures_only_toggle_shows_failed_tests_and_ancestors() {
+        let mut app = test_app();
+        app.tree.set_status("A.B.Test2", TestStatus::Failed);
+        app.tree.set_status("D.Test4", TestStatus::Failed);
+
+        app.handle_action(Action::ToggleFailuresOnly);
+
+        assert_eq!(
+            visible_fqns(&app),
+            vec!["A", "A.B", "A.B.Test2", "D", "D.Test4"]
+        );
+
+        app.handle_action(Action::ToggleFailuresOnly);
+
+        assert_eq!(visible_fqns(&app), vec!["A", "D"]);
+    }
+
+    #[test]
+    fn failures_only_mode_composes_with_text_filter() {
+        let mut app = test_app();
+        app.tree.set_status("A.B.Test2", TestStatus::Failed);
+        app.tree.set_status("D.Test4", TestStatus::Failed);
+        app.handle_action(Action::ToggleFailuresOnly);
+
+        app.handle_filter_key(filter_key(KeyCode::Char('/')));
+        app.handle_filter_key(filter_key(KeyCode::Char('t')));
+        app.handle_filter_key(filter_key(KeyCode::Char('e')));
+        app.handle_filter_key(filter_key(KeyCode::Char('s')));
+        app.handle_filter_key(filter_key(KeyCode::Char('t')));
+        app.handle_filter_key(filter_key(KeyCode::Char('4')));
+        app.handle_filter_key(filter_key(KeyCode::Enter));
+
+        assert_eq!(visible_fqns(&app), vec!["D", "D.Test4"]);
+    }
+
+    #[test]
+    fn finished_run_snapshots_only_current_run_failures() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter);
+        app.tree.set_status("D.Test4", TestStatus::Failed);
+
+        app.run_selected();
+        app.apply_test_event(TestEvent::TestResult {
+            fqn: "A.B.Test1".to_string(),
+            passed: false,
+            duration_ms: 12,
+        });
+        app.apply_test_event(TestEvent::TestResult {
+            fqn: "A.B.Test2".to_string(),
+            passed: true,
+            duration_ms: 8,
+        });
+        app.apply_test_event(TestEvent::Finished);
+
+        assert_eq!(
+            app.last_run_failed_tests,
+            Some(vec!["A.B.Test1".to_string()])
+        );
+    }
+
+    #[test]
+    fn rerun_failed_starts_exact_failed_snapshot() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter.clone());
+        app.last_run_failed_tests = Some(vec!["D.Test4".to_string(), "A.B.Test2".to_string()]);
+
+        app.handle_action(Action::RerunFailed);
+
+        assert_eq!(
+            starter.filters(),
+            vec![Some(
+                "FullyQualifiedName=A.B.Test2|FullyQualifiedName=D.Test4".to_string()
+            )]
+        );
+        assert!(app.running);
+        assert_eq!(
+            app.output_lines.first().map(String::as_str),
+            Some("Re-running 2 failed tests")
+        );
+    }
+
+    #[test]
+    fn rerun_failed_shows_notice_before_any_run_completes() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter.clone());
+
+        app.handle_action(Action::RerunFailed);
+
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("No completed run to rerun failures from")
+        );
+        assert!(starter.filters().is_empty());
+    }
+
+    #[test]
+    fn rerun_failed_shows_notice_when_last_run_had_no_failures() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter.clone());
+        app.last_run_failed_tests = Some(Vec::new());
+
+        app.handle_action(Action::RerunFailed);
+
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Last run had no failed tests")
+        );
+        assert!(starter.filters().is_empty());
+    }
+
+    #[test]
+    fn failures_only_view_keeps_rerun_targets_visible_while_running() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter);
+        app.tree.set_status("A.B.Test2", TestStatus::Failed);
+        app.last_run_failed_tests = Some(vec!["A.B.Test2".to_string()]);
+        app.handle_action(Action::ToggleFailuresOnly);
+
+        app.handle_action(Action::RerunFailed);
+
+        assert_eq!(visible_fqns(&app), vec!["A", "A.B", "A.B.Test2"]);
+        assert_eq!(
+            app.tree.find("A.B.Test2").map(TestNode::aggregate_status),
+            Some(TestStatus::Running)
+        );
     }
 
     #[test]

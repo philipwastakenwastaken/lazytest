@@ -7,9 +7,13 @@ A terminal user interface (TUI) for discovering and running C# (.NET) tests — 
 - **Auto-detect** `.sln` or `.csproj` test projects from the current directory
 - **Namespace tree** — browse tests as an expandable/collapsible hierarchy
 - **Live output** — test results stream in real-time in the right panel
+- **Streaming discovery** — the UI opens immediately while tests stream into the tree
+- **Live filtering** — press `/` to narrow tests as you type
+- **Failure workflow** — toggle a failures-only tree view and rerun the last failed tests
 - **Run overview band** — persistent passed/failed/running/not-run counts stay visible near the output
 - **Clipboard copy** — yank the full output panel to the system clipboard
-- **Mouse selection** — click a node in the tree to focus it
+- **Scrollable panes** — tree, output, and command log all support keyboard and mouse-wheel scrolling
+- **Mouse selection** — click a node to focus/select it, or hover and scroll a pane with the wheel
 - **Status icons** — `✓` passed, `✗` failed, `○` not run, `⟳` running
 - **Namespace aggregation** — namespaces show the worst child status
 - **vim-style navigation** — `j`/`k`, `h`/`l`, `g`/`G`
@@ -62,21 +66,27 @@ The app will:
 
 | Key | Action |
 |-----|--------|
-| `j` / `↓` | Move cursor down |
-| `k` / `↑` | Move cursor up |
+| `h` / `←` | Focus previous pane |
+| `l` / `→` | Focus next pane |
+| `j` / `k` / `↑` / `↓` | Move within the focused pane |
+| `Ctrl+Y` / `Ctrl+E` | Scroll the focused pane up/down |
+| Mouse wheel | Scroll the hovered pane |
 | `Enter` | Run tests for selected node |
+| `f` | Toggle failures-only view |
+| `R` | Rerun failed tests from the last completed run |
+| `/` | Start typing a live test filter |
+| `Esc` | Clear the active filter |
 | Left click | Select clicked node |
 | `y` | Open copy menu |
 | `y` then `o` | Copy the Output panel to clipboard |
 | `y` then `t` | Copy the selected node's FQN to clipboard |
-| `Space` / `→` / `l` | Expand/collapse namespace |
-| `←` / `h` | Collapse or go to parent |
+| `Space` | Expand/collapse namespace |
+| `Backspace` | Collapse or go to parent |
 | `q` / `Ctrl+C` | Quit |
 | `g` | Go to top |
 | `G` | Go to bottom |
 | `r` | Re-discover tests |
-| `PageUp` | Scroll output up |
-| `PageDown` | Scroll output down |
+| `PageUp` / `PageDown` | Scroll the focused pane by a page |
 
 ## Architecture
 

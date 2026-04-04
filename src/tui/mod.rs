@@ -205,27 +205,49 @@ fn pane_style(is_focused: bool) -> Style {
 
 fn tree_title(app: &App) -> String {
     if app.discovery_in_progress {
-        format!(
-            " Tests {} discovering ({}) ",
-            app.discovery_indicator(),
-            app.discovered_test_count()
-        )
+        if app.failures_only_enabled() {
+            format!(
+                " Tests {} discovering ({}) [failures] ",
+                app.discovery_indicator(),
+                app.discovered_test_count()
+            )
+        } else {
+            format!(
+                " Tests {} discovering ({}) ",
+                app.discovery_indicator(),
+                app.discovered_test_count()
+            )
+        }
     } else if app.running {
-        " Tests ⟳ ".to_string()
+        if app.failures_only_enabled() {
+            " Tests ⟳ [failures] ".to_string()
+        } else {
+            " Tests ⟳ ".to_string()
+        }
     } else {
-        " Tests ".to_string()
+        if app.failures_only_enabled() {
+            " Tests [failures] ".to_string()
+        } else {
+            " Tests ".to_string()
+        }
     }
 }
 
 fn tree_placeholder_message(app: &App) -> Option<String> {
-    if app.has_active_filter() && app.visible.is_empty() {
-        Some(format!("No tests match \"{}\"", app.filter_query()))
-    } else if app.discovery_in_progress && app.visible.is_empty() {
+    if app.discovery_in_progress && app.visible.is_empty() {
         Some(format!(
             "Discovering tests {}\n{} found so far",
             app.discovery_indicator(),
             app.discovered_test_count()
         ))
+    } else if app.failures_only_enabled() && app.visible.is_empty() {
+        if app.has_active_filter() {
+            Some(format!("No failed tests match \"{}\"", app.filter_query()))
+        } else {
+            Some("No failed tests".to_string())
+        }
+    } else if app.has_active_filter() && app.visible.is_empty() {
+        Some(format!("No tests match \"{}\"", app.filter_query()))
     } else {
         None
     }
@@ -416,7 +438,7 @@ mod tests {
 
     #[test]
     fn status_bar_text_uses_help_only_when_it_fits() {
-        let text = status_bar_text(120, None);
+        let text = status_bar_text(keys::help_text().chars().count() as u16, None);
         assert_eq!(text, keys::help_text());
     }
 
@@ -494,6 +516,18 @@ mod tests {
     }
 
     #[test]
+    fn tree_title_marks_failures_only_mode() {
+        let mut app = App::new(
+            crate::domain::TestNode::new(&["A.Test1".to_string()]),
+            std::path::PathBuf::from("/tmp"),
+        );
+
+        app.handle_action(keys::Action::ToggleFailuresOnly);
+
+        assert_eq!(tree_title(&app), " Tests [failures] ");
+    }
+
+    #[test]
     fn tree_placeholder_message_only_shows_for_empty_discovery_tree() {
         let mut app = App::new(
             crate::domain::TestNode::new(&[]),
@@ -533,6 +567,43 @@ mod tests {
         assert_eq!(
             tree_placeholder_message(&app).as_deref(),
             Some("No tests match \"x\"")
+        );
+    }
+
+    #[test]
+    fn tree_placeholder_message_shows_no_failed_tests() {
+        let mut app = App::new(
+            crate::domain::TestNode::new(&["A.Test1".to_string()]),
+            std::path::PathBuf::from("/tmp"),
+        );
+
+        app.handle_action(keys::Action::ToggleFailuresOnly);
+
+        assert_eq!(
+            tree_placeholder_message(&app).as_deref(),
+            Some("No failed tests")
+        );
+    }
+
+    #[test]
+    fn tree_placeholder_message_shows_no_failed_tests_matching_filter() {
+        let mut app = App::new(
+            crate::domain::TestNode::new(&["A.Test1".to_string()]),
+            std::path::PathBuf::from("/tmp"),
+        );
+        app.handle_action(keys::Action::ToggleFailuresOnly);
+        app.handle_filter_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('/'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        app.handle_filter_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('x'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+
+        assert_eq!(
+            tree_placeholder_message(&app).as_deref(),
+            Some("No failed tests match \"x\"")
         );
     }
 }

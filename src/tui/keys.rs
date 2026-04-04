@@ -22,6 +22,10 @@ pub enum Action {
     CollapseOrParent,
     /// Run tests for the selected node.
     RunTests,
+    /// Toggle failures-only tree mode.
+    ToggleFailuresOnly,
+    /// Re-run the failed tests from the last completed run.
+    RerunFailed,
     /// Re-discover tests from the project.
     Rediscover,
     /// Open the copy popup menu.
@@ -73,6 +77,8 @@ pub fn action_from_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char(' ') => Some(Action::ToggleExpand),
         KeyCode::Backspace => Some(Action::CollapseOrParent),
         KeyCode::Enter => Some(Action::RunTests),
+        KeyCode::Char('f') => Some(Action::ToggleFailuresOnly),
+        KeyCode::Char('R') => Some(Action::RerunFailed),
         KeyCode::Char('r') => Some(Action::Rediscover),
         KeyCode::Char('y') => Some(Action::OpenCopyPopup),
         KeyCode::Char('g') => Some(Action::GoTop),
@@ -96,17 +102,17 @@ pub fn popup_action_from_key(key: KeyEvent) -> PopupAction {
 
 /// Full-length help text for wide status bars.
 pub fn help_text() -> &'static str {
-    "Filter: / | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
+    "Filter: / | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
 }
 
 /// Medium-length help text for narrower status bars.
 pub fn compact_help_text() -> &'static str {
-    "Filter: / | Focus: h/l | Move: j/k | Scroll: C-y/e | Run: Enter | Quit: q"
+    "Filter: / | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Run: Enter | Quit: q"
 }
 
 /// Minimal help text for very narrow status bars.
 pub fn minimal_help_text() -> &'static str {
-    "Filter: / | Run: Enter | Quit: q"
+    "Filter: / | Failures: f | Run: Enter | Quit: q"
 }
 
 #[cfg(test)]
@@ -183,6 +189,14 @@ mod tests {
     fn action_keys() {
         assert_eq!(action_from_key(key(KeyCode::Enter)), Some(Action::RunTests));
         assert_eq!(
+            action_from_key(key(KeyCode::Char('f'))),
+            Some(Action::ToggleFailuresOnly)
+        );
+        assert_eq!(
+            action_from_key(key(KeyCode::Char('R'))),
+            Some(Action::RerunFailed)
+        );
+        assert_eq!(
             action_from_key(key(KeyCode::Char('r'))),
             Some(Action::Rediscover)
         );
@@ -225,7 +239,7 @@ mod tests {
     fn help_text_uses_action_keybind_format() {
         assert_eq!(
             help_text(),
-            "Filter: / | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
+            "Filter: / | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
         );
     }
 
@@ -234,14 +248,17 @@ mod tests {
         assert!(compact_help_text().len() < help_text().len());
         assert_eq!(
             compact_help_text(),
-            "Filter: / | Focus: h/l | Move: j/k | Scroll: C-y/e | Run: Enter | Quit: q"
+            "Filter: / | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Run: Enter | Quit: q"
         );
     }
 
     #[test]
     fn minimal_help_text_is_shortest() {
         assert!(minimal_help_text().len() < compact_help_text().len());
-        assert_eq!(minimal_help_text(), "Filter: / | Run: Enter | Quit: q");
+        assert_eq!(
+            minimal_help_text(),
+            "Filter: / | Failures: f | Run: Enter | Quit: q"
+        );
     }
 
     #[test]
