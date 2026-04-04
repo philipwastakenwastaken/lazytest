@@ -11,9 +11,12 @@ use lazytest::tui::keys;
 fn main() -> Result<()> {
     let cwd = std::env::current_dir().context("failed to get current directory")?;
     let startup_reporter = StderrStartupReporter;
-    let bootstrapped =
-        bootstrap::bootstrap_app_with_reporter(&cwd, &DefaultBootstrapDeps, &startup_reporter)
-            .context("failed to bootstrap app")?;
+    let bootstrapped = bootstrap::bootstrap_streaming_app_with_reporter(
+        &cwd,
+        &DefaultBootstrapDeps,
+        &startup_reporter,
+    )
+    .context("failed to bootstrap app")?;
 
     match &bootstrapped.project_info {
         ProjectInfo::Project { csproj_path } => {
@@ -30,8 +33,6 @@ fn main() -> Result<()> {
             }
         }
     }
-    eprintln!("Found {} tests", bootstrapped.test_count);
-
     let mut app: App = bootstrapped.app;
     let client = bootstrapped.client;
 
@@ -54,10 +55,14 @@ fn main() -> Result<()> {
                     let terminal_area = terminal.size()?.into();
                     if matches!(action, keys::Action::Rediscover) {
                         app.clear_status_message();
-                        // Re-discover tests
-                        app.output_lines.push("Re-discovering tests...".to_string());
-                        if let Ok(count) = bootstrap::rediscover_app(&mut app, &client) {
-                            app.output_lines.push(format!("Found {} tests", count));
+                        if app.discovery_in_progress {
+                            app.status_message = Some("Wait for discovery to finish".to_string());
+                        } else {
+                            // Re-discover tests
+                            app.output_lines.push("Re-discovering tests...".to_string());
+                            if let Ok(count) = bootstrap::rediscover_app(&mut app, &client) {
+                                app.output_lines.push(format!("Found {} tests", count));
+                            }
                         }
                     } else {
                         app.handle_action_in_area(action, terminal_area);
@@ -69,7 +74,9 @@ fn main() -> Result<()> {
                 app.handle_mouse(mouse, terminal_area);
             }
             Ok(AppEvent::Tick) => {
+                app.tick();
                 app.poll_test_events();
+                app.poll_discovery_events();
             }
             Ok(AppEvent::Resize(_, _)) => {
                 // Terminal will re-draw on next iteration

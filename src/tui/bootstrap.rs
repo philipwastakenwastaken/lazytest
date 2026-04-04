@@ -4,10 +4,12 @@
 //! client selection, test discovery, and root-expansion behavior into a small
 //! module that can be integration-tested without a real terminal or `dotnet`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
 
 use crate::domain::TestNode;
 use crate::error::{LazyTestError, Result};
@@ -177,10 +179,33 @@ pub struct BootstrappedApp<C: BootstrapClient> {
     pub test_count: usize,
 }
 
+/// An application bootstrapped for immediate UI startup with background discovery.
+pub struct StreamingBootstrappedApp<C: BootstrapClient> {
+    /// The project discovery result used to construct the clients.
+    pub project_info: ProjectInfo,
+    /// The selected client retained for future rediscovery.
+    pub client: C,
+    /// The initialized app with background discovery already attached.
+    pub app: App,
+}
+
 /// Discover the current project, create the appropriate client, and build the initial app.
 pub fn bootstrap_app<D: BootstrapDeps>(cwd: &Path, deps: &D) -> Result<BootstrappedApp<D::Client>> {
     let reporter = SilentStartupReporter;
     bootstrap_app_with_reporter(cwd, deps, &reporter)
+}
+
+/// Discover the current project, initialize an empty app immediately, and stream
+/// restore/build/test-listing progress into it from a background thread.
+pub fn bootstrap_streaming_app<D: BootstrapDeps>(
+    cwd: &Path,
+    deps: &D,
+) -> Result<StreamingBootstrappedApp<D::Client>>
+where
+    D::Client: Send + 'static,
+{
+    let reporter = SilentStartupReporter;
+    bootstrap_streaming_app_with_reporter(cwd, deps, &reporter)
 }
 
 /// Discover the current project, create the appropriate client, and report
@@ -227,12 +252,46 @@ pub fn bootstrap_app_with_reporter<D: BootstrapDeps>(
     })
 }
 
+/// Discover the current project, create an empty/loading app immediately, and
+/// attach background discovery that reports progress through the app itself.
+pub fn bootstrap_streaming_app_with_reporter<D: BootstrapDeps>(
+    cwd: &Path,
+    deps: &D,
+    reporter: &dyn StartupReporter,
+) -> Result<StreamingBootstrappedApp<D::Client>>
+where
+    D::Client: Send + 'static,
+{
+    reporter.report(StartupStage::DiscoveringProject);
+    let project_info = deps
+        .discover_project(cwd)
+        .inspect_err(|err| report_startup_failure(reporter, err))?;
+    let client = client_from_project_info(deps, &project_info);
+    let discovery_client = client_from_project_info(deps, &project_info);
+
+    reporter.report(StartupStage::DiscoveringTests);
+    let (discovery_rx, discovery_thread) = spawn_background_discovery(discovery_client);
+
+    let mut app = app_from_test_names(
+        client.run_dir().to_path_buf(),
+        &[],
+        client.dotnet_launcher(),
+    );
+    app.begin_discovery(discovery_rx, discovery_thread);
+
+    Ok(StreamingBootstrappedApp {
+        project_info,
+        client,
+        app,
+    })
+}
+
 /// Re-discover tests and replace the app tree, re-expanding root namespaces.
 pub fn rediscover_app<C: BootstrapClient>(app: &mut App, client: &C) -> Result<usize> {
     let reporter = CommandCollectingReporter::new();
     let test_names = client.discover_tests_with_reporter(&reporter)?;
     app.command_log.extend(reporter.into_commands());
-    install_test_tree(app, &test_names);
+    app.install_test_tree(&test_names);
     Ok(test_names.len())
 }
 
@@ -242,38 +301,60 @@ pub fn app_from_test_names(
     test_names: &[String],
     dotnet_launcher: Option<DotnetLauncher>,
 ) -> App {
-    let tree = TestNode::new(test_names).compress();
+    let tree = TestNode::new(&[]);
     let mut app = if let Some(launcher) = dotnet_launcher {
         App::with_dotnet_launcher(tree, project_dir, launcher)
     } else {
         App::new(tree, project_dir)
     };
-    expand_root_namespaces(&mut app);
+    app.install_test_tree(test_names);
     app
-}
-
-fn install_test_tree(app: &mut App, test_names: &[String]) {
-    app.tree = TestNode::new(test_names).compress();
-    app.expanded.clear();
-    expand_root_namespaces(app);
-}
-
-fn expand_root_namespaces(app: &mut App) {
-    app.refresh_visible();
-    let root_namespaces: Vec<String> = app
-        .visible
-        .iter()
-        .filter(|node| !node.is_leaf)
-        .map(|node| node.fqn.clone())
-        .collect();
-    app.expanded.extend(root_namespaces);
-    app.refresh_visible();
 }
 
 fn report_startup_failure(reporter: &dyn StartupReporter, err: &LazyTestError) {
     reporter.report(StartupStage::Failed {
         message: err.to_string(),
     });
+}
+
+fn client_from_project_info<D: BootstrapDeps>(deps: &D, project_info: &ProjectInfo) -> D::Client {
+    match project_info {
+        ProjectInfo::Project { csproj_path } => deps.client_from_project(csproj_path),
+        ProjectInfo::Solution {
+            path,
+            test_projects,
+        } => deps.client_from_solution(path, test_projects),
+    }
+}
+
+fn spawn_background_discovery<C: BootstrapClient + Send + 'static>(
+    client: C,
+) -> (mpsc::Receiver<DiscoveryStage>, thread::JoinHandle<()>) {
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let reporter = ChannelDiscoveryReporter::new(tx);
+        match client.discover_tests_with_reporter(&reporter) {
+            Ok(test_names) => {
+                if !reporter.saw_batch() {
+                    reporter.report(DiscoveryStage::DiscoveredTests { test_names });
+                }
+                if !reporter.saw_terminal_stage() {
+                    reporter.report(DiscoveryStage::Finished {
+                        test_count: reporter.discovered_count(),
+                    });
+                }
+            }
+            Err(err) => {
+                if !reporter.saw_terminal_stage() {
+                    reporter.report(DiscoveryStage::Failed {
+                        step: "discover",
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
+    });
+    (rx, handle)
 }
 
 struct StartupDiscoveryReporter<'a> {
@@ -299,6 +380,7 @@ impl DiscoveryReporter for StartupDiscoveryReporter<'_> {
         match stage {
             DiscoveryStage::Restoring => self.startup.report(StartupStage::RestoringTests),
             DiscoveryStage::Building => self.startup.report(StartupStage::BuildingTests),
+            DiscoveryStage::DiscoveredTests { .. } => {}
             DiscoveryStage::CommandExecuted { command } => {
                 self.commands.borrow_mut().push(command);
             }
@@ -336,5 +418,106 @@ impl DiscoveryReporter for CommandCollectingReporter {
         if let DiscoveryStage::CommandExecuted { command } = stage {
             self.commands.borrow_mut().push(command);
         }
+    }
+}
+
+struct ChannelDiscoveryReporter {
+    sender: mpsc::Sender<DiscoveryStage>,
+    mirror_progress: bool,
+    saw_batch: Cell<bool>,
+    saw_terminal_stage: Cell<bool>,
+    discovered_count: Cell<usize>,
+}
+
+impl ChannelDiscoveryReporter {
+    fn new(sender: mpsc::Sender<DiscoveryStage>) -> Self {
+        Self {
+            sender,
+            mirror_progress: !io::stderr().is_terminal(),
+            saw_batch: Cell::new(false),
+            saw_terminal_stage: Cell::new(false),
+            discovered_count: Cell::new(0),
+        }
+    }
+
+    fn saw_batch(&self) -> bool {
+        self.saw_batch.get()
+    }
+
+    fn saw_terminal_stage(&self) -> bool {
+        self.saw_terminal_stage.get()
+    }
+
+    fn discovered_count(&self) -> usize {
+        self.discovered_count.get()
+    }
+
+    fn mirror_stage(&self, stage: &DiscoveryStage) {
+        if !self.mirror_progress {
+            return;
+        }
+
+        match stage {
+            DiscoveryStage::Restoring => {
+                eprintln!("{}", StartupStage::RestoringTests);
+            }
+            DiscoveryStage::Building => {
+                eprintln!("{}", StartupStage::BuildingTests);
+            }
+            DiscoveryStage::OutputLine { step, stream, line } if *step == "build" => {
+                eprintln!(
+                    "{}",
+                    StartupStage::BuildOutputLine {
+                        stream: *stream,
+                        line: line.clone(),
+                    }
+                );
+            }
+            DiscoveryStage::ListingTests { dll_path } => {
+                eprintln!(
+                    "{}",
+                    StartupStage::ListingTests {
+                        dll_path: dll_path.clone(),
+                    }
+                );
+            }
+            DiscoveryStage::Finished { test_count } => {
+                eprintln!("Found {test_count} tests");
+            }
+            DiscoveryStage::Failed { message, .. } => {
+                eprintln!(
+                    "{}",
+                    StartupStage::Failed {
+                        message: message.clone(),
+                    }
+                );
+            }
+            DiscoveryStage::DiscoveredTests { .. } | DiscoveryStage::CommandExecuted { .. } => {}
+            DiscoveryStage::OutputLine { .. } => {}
+        }
+    }
+}
+
+impl DiscoveryReporter for ChannelDiscoveryReporter {
+    fn report(&self, stage: DiscoveryStage) {
+        self.mirror_stage(&stage);
+
+        match &stage {
+            DiscoveryStage::DiscoveredTests { test_names } => {
+                self.saw_batch.set(true);
+                self.discovered_count
+                    .set(self.discovered_count.get() + test_names.len());
+            }
+            DiscoveryStage::Finished { test_count } => {
+                self.saw_terminal_stage.set(true);
+                self.discovered_count.set(*test_count);
+            }
+            DiscoveryStage::Failed { .. } => {
+                self.saw_terminal_stage.set(true);
+            }
+            _ => {}
+        }
+
+        let _ = self.sender.send(stage);
     }
 }

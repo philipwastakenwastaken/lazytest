@@ -16,6 +16,7 @@ use ratatui::layout::Rect;
 
 use crate::domain::test_node::FlatNode;
 use crate::domain::{TestEvent, TestNode, TestStatus};
+use crate::runner::dotnet::{DiscoveryStage, OutputStream};
 use crate::runner::launcher::DotnetLauncher;
 use crate::runner::{self, TestRunHandle};
 use crate::tui::clipboard::{Clipboard, SystemClipboard};
@@ -96,6 +97,10 @@ pub struct App {
     pub output_lines: Vec<String>,
     /// Scroll offset for the output panel.
     pub output_scroll: usize,
+    /// Whether startup discovery is currently running in the background.
+    pub discovery_in_progress: bool,
+    /// Whether the current tree is fully ready for test execution.
+    tests_ready: bool,
     /// Whether tests are currently running.
     pub running: bool,
     /// Whether the app should exit.
@@ -104,6 +109,8 @@ pub struct App {
     pub project_dir: PathBuf,
     /// Most recent status-bar notice from a user action.
     pub status_message: Option<String>,
+    /// Background discovery progress shown in the status bar while startup is loading.
+    pub discovery_status: Option<String>,
     /// Shell commands executed by the dotnet client (displayed in the command log panel).
     pub command_log: Vec<String>,
     /// Scroll offset for the command log panel.
@@ -114,10 +121,20 @@ pub struct App {
     pub focused_pane: FocusedPane,
     /// Whether the copy popup is currently visible.
     pub show_copy_popup: bool,
+    /// All test names accumulated so far during background discovery.
+    discovered_test_names: Vec<String>,
+    /// Animation frame for the startup discovery indicator.
+    discovery_indicator_frame: usize,
+    /// Root namespaces that have already been auto-expanded once.
+    known_root_namespaces: HashSet<String>,
     /// Starts new test runs for the selected node.
     test_run_starter: Rc<dyn TestRunStarter>,
     /// Clipboard service used for copying output.
     clipboard: Rc<dyn Clipboard>,
+    /// Receiver for startup discovery events from the background bootstrap thread.
+    discovery_rx: Option<mpsc::Receiver<DiscoveryStage>>,
+    /// Join handle for the startup discovery thread.
+    discovery_thread: Option<JoinHandle<()>>,
     /// Join handle for the background test thread.
     test_thread: Option<JoinHandle<()>>,
     /// Receiver for test events from the background runner.
@@ -184,17 +201,25 @@ impl App {
             tree_scroll: 0,
             output_lines: Vec::new(),
             output_scroll: 0,
+            discovery_in_progress: false,
+            tests_ready: true,
             running: false,
             should_quit: false,
             project_dir,
             status_message: None,
+            discovery_status: None,
             command_log: Vec::new(),
             command_log_scroll: 0,
             command_log_follow_tail: true,
             focused_pane: FocusedPane::Tree,
             show_copy_popup: false,
+            discovered_test_names: Vec::new(),
+            discovery_indicator_frame: 0,
+            known_root_namespaces: HashSet::new(),
             test_run_starter,
             clipboard,
+            discovery_rx: None,
+            discovery_thread: None,
             test_thread: None,
             test_rx: None,
             run_fqn: None,
@@ -247,6 +272,58 @@ impl App {
     /// Clear the current status-bar notice.
     pub fn clear_status_message(&mut self) {
         self.status_message = None;
+    }
+
+    /// Return the current status-bar text, preferring explicit user notices.
+    pub fn status_text(&self) -> Option<&str> {
+        self.status_message
+            .as_deref()
+            .or(self.discovery_status.as_deref())
+    }
+
+    /// Attach a background startup-discovery stream to the app.
+    pub fn begin_discovery(
+        &mut self,
+        discovery_rx: mpsc::Receiver<DiscoveryStage>,
+        discovery_thread: JoinHandle<()>,
+    ) {
+        self.discovery_in_progress = true;
+        self.tests_ready = false;
+        self.discovery_status = Some("Starting up: discovering tests...".to_string());
+        self.discovered_test_names.clear();
+        self.discovery_indicator_frame = 0;
+        self.discovery_rx = Some(discovery_rx);
+        self.discovery_thread = Some(discovery_thread);
+    }
+
+    /// Replace the full test tree and reset namespace auto-expansion.
+    pub fn install_test_tree(&mut self, test_names: &[String]) {
+        self.discovery_in_progress = false;
+        self.tests_ready = true;
+        self.discovery_status = None;
+        self.discovery_rx = None;
+        self.discovery_thread = None;
+        self.discovered_test_names = test_names.to_vec();
+        self.discovery_indicator_frame = 0;
+        self.rebuild_tree_from_names(test_names, true);
+    }
+
+    /// Advance any lightweight UI animations.
+    pub fn tick(&mut self) {
+        if self.discovery_in_progress {
+            self.discovery_indicator_frame = self.discovery_indicator_frame.wrapping_add(1);
+        }
+    }
+
+    /// Return the current discovery spinner frame.
+    pub fn discovery_indicator(&self) -> char {
+        const FRAMES: [char; 4] = ['|', '/', '-', '\\'];
+        FRAMES[self.discovery_indicator_frame % FRAMES.len()]
+    }
+
+    /// Return how many tests have been discovered so far.
+    pub fn discovered_test_count(&self) -> usize {
+        self.discovered_test_names.len()
     }
 
     /// Move the cursor up one row.
@@ -352,6 +429,15 @@ impl App {
 
     /// Run tests for the selected node.
     pub fn run_selected(&mut self) {
+        if !self.tests_ready {
+            self.status_message = Some(if self.discovery_in_progress {
+                "Wait for discovery to finish".to_string()
+            } else {
+                "Test discovery is not ready".to_string()
+            });
+            return;
+        }
+
         if self.running {
             return;
         }
@@ -410,19 +496,7 @@ impl App {
     /// Apply a single test event to the app state.
     pub fn apply_test_event(&mut self, event: TestEvent) {
         match event {
-            TestEvent::OutputLine(line) => {
-                // Collapse consecutive blank lines to at most one.
-                let is_blank = line.trim().is_empty();
-                let last_blank = self
-                    .output_lines
-                    .last()
-                    .is_some_and(|l| l.trim().is_empty());
-                if is_blank && last_blank {
-                    return;
-                }
-                self.output_lines.push(line);
-                self.output_scroll = self.output_lines.len().saturating_sub(1);
-            }
+            TestEvent::OutputLine(line) => self.append_output_line(line),
             TestEvent::TestResult {
                 fqn,
                 passed,
@@ -441,8 +515,7 @@ impl App {
                 if self.first_result_line.is_none() {
                     self.first_result_line = Some(self.output_lines.len());
                 }
-                self.output_lines.push(result_line);
-                self.output_scroll = self.output_lines.len().saturating_sub(1);
+                self.append_output_line(result_line);
             }
             TestEvent::CommandLog(cmd) => {
                 self.command_log.push(cmd);
@@ -451,13 +524,79 @@ impl App {
                 self.reset_stale_running();
                 self.running = false;
                 self.test_thread = None;
-                self.output_lines.push(String::new());
-                self.output_lines.push("Test run finished.".to_string());
+                if !self.output_lines.is_empty() {
+                    self.append_output_line(String::new());
+                }
+                self.append_output_line("Test run finished.".to_string());
                 // Scroll to the first test result so results are always visible.
                 self.output_scroll = self
                     .first_result_line
                     .unwrap_or_else(|| self.output_lines.len().saturating_sub(1));
                 self.refresh_visible();
+            }
+        }
+    }
+
+    /// Apply a single background discovery update to the app state.
+    pub fn apply_discovery_stage(&mut self, stage: DiscoveryStage) {
+        match stage {
+            DiscoveryStage::Restoring => {
+                self.discovery_status = Some("Starting up: restoring test project...".to_string());
+            }
+            DiscoveryStage::Building => {
+                self.discovery_status = Some("Starting up: building test project...".to_string());
+            }
+            DiscoveryStage::ListingTests { dll_path } => {
+                self.discovery_status = Some(format!(
+                    "Starting up: listing tests from {}...",
+                    dll_path.display()
+                ));
+            }
+            DiscoveryStage::DiscoveredTests { test_names } => {
+                if test_names.is_empty() {
+                    return;
+                }
+
+                self.discovered_test_names.extend(test_names);
+                let all_test_names = self.discovered_test_names.clone();
+                self.rebuild_tree_from_names(&all_test_names, false);
+
+                let count = self.discovered_test_names.len();
+                self.discovery_status = Some(format!(
+                    "Starting up: found {count} test{} so far...",
+                    if count == 1 { "" } else { "s" }
+                ));
+            }
+            DiscoveryStage::CommandExecuted { command } => {
+                self.command_log.push(command);
+            }
+            DiscoveryStage::OutputLine { step, stream, line } => {
+                self.append_output_line(Self::format_discovery_output(step, stream, line));
+            }
+            DiscoveryStage::Finished { test_count } => {
+                self.discovery_in_progress = false;
+                self.tests_ready = true;
+                self.discovery_status = None;
+                self.discovery_thread = None;
+                self.status_message = Some(format!("Found {test_count} tests"));
+                if !self.output_lines.is_empty() {
+                    self.append_output_line(String::new());
+                }
+                self.append_output_line(format!("Discovery complete: found {test_count} tests."));
+            }
+            DiscoveryStage::Failed { step, message } => {
+                self.discovery_in_progress = false;
+                self.tests_ready = false;
+                self.discovery_status = None;
+                self.discovery_thread = None;
+                self.status_message = Some("Test discovery failed".to_string());
+                if !self.output_lines.is_empty() {
+                    self.append_output_line(String::new());
+                }
+                self.append_output_line(format!("Discovery failed during {step}."));
+                for line in message.lines() {
+                    self.append_output_line(line.to_string());
+                }
             }
         }
     }
@@ -486,6 +625,44 @@ impl App {
                     self.running = false;
                     self.test_thread = None;
                     self.refresh_visible();
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Poll for startup discovery events from the background bootstrap thread.
+    pub fn poll_discovery_events(&mut self) {
+        let Some(rx) = self.discovery_rx.take() else {
+            return;
+        };
+
+        loop {
+            match rx.try_recv() {
+                Ok(stage) => {
+                    let finished = matches!(
+                        stage,
+                        DiscoveryStage::Finished { .. } | DiscoveryStage::Failed { .. }
+                    );
+                    self.apply_discovery_stage(stage);
+                    if finished {
+                        return;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.discovery_rx = Some(rx);
+                    return;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.discovery_in_progress = false;
+                    self.tests_ready = false;
+                    self.discovery_status = None;
+                    self.discovery_thread = None;
+                    self.status_message = Some("Test discovery stopped unexpectedly".to_string());
+                    if !self.output_lines.is_empty() {
+                        self.append_output_line(String::new());
+                    }
+                    self.append_output_line("Discovery stopped unexpectedly.".to_string());
                     return;
                 }
             }
@@ -741,6 +918,76 @@ impl App {
         self.command_log_follow_tail = next == max;
     }
 
+    fn append_output_line(&mut self, line: String) {
+        let is_blank = line.trim().is_empty();
+        let last_blank = self
+            .output_lines
+            .last()
+            .is_some_and(|existing| existing.trim().is_empty());
+        if is_blank && last_blank {
+            return;
+        }
+
+        self.output_lines.push(line);
+        self.output_scroll = self.output_lines.len().saturating_sub(1);
+    }
+
+    fn format_discovery_output(step: &'static str, stream: OutputStream, line: String) -> String {
+        match stream {
+            OutputStream::Stdout => format!("[{step}] {line}"),
+            OutputStream::Stderr => format!("[{step} stderr] {line}"),
+        }
+    }
+
+    fn rebuild_tree_from_names(&mut self, test_names: &[String], reset_root_expansion_state: bool) {
+        let selected_fqn = self.selected_node_text();
+        self.tree = TestNode::new(test_names).compress();
+
+        if reset_root_expansion_state {
+            self.expanded.clear();
+            self.known_root_namespaces.clear();
+        }
+
+        self.sync_root_namespace_expansions();
+        self.refresh_visible();
+
+        if let Some(selected_fqn) = selected_fqn {
+            if let Some(index) = self
+                .visible
+                .iter()
+                .position(|node| node.fqn == selected_fqn)
+            {
+                self.cursor = index;
+            }
+        }
+
+        self.refresh_visible();
+    }
+
+    fn sync_root_namespace_expansions(&mut self) {
+        self.expanded = self
+            .expanded
+            .iter()
+            .filter(|fqn| matches!(self.tree.find(fqn), Some(TestNode::Namespace(_))))
+            .cloned()
+            .collect();
+
+        for root in self.root_namespace_fqns() {
+            if self.known_root_namespaces.insert(root.clone()) {
+                self.expanded.insert(root);
+            }
+        }
+    }
+
+    fn root_namespace_fqns(&self) -> Vec<String> {
+        self.tree
+            .flatten_visible(&HashSet::new())
+            .into_iter()
+            .filter(|node| !node.is_leaf)
+            .map(|node| node.fqn)
+            .collect()
+    }
+
     /// Rebuild the visible node list from the tree and expanded set.
     pub fn refresh_visible(&mut self) {
         self.visible = self.tree.flatten_visible(&self.expanded);
@@ -859,6 +1106,8 @@ mod tests {
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::rc::Rc;
+    use std::sync::mpsc;
+    use std::thread;
 
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::layout::Rect;
@@ -938,16 +1187,117 @@ mod tests {
         Rect::new(0, 0, 100, 20)
     }
 
+    fn visible_fqns(app: &App) -> Vec<String> {
+        app.visible.iter().map(|node| node.fqn.clone()).collect()
+    }
+
     #[test]
     fn initial_state() {
         let app = test_app();
         assert_eq!(app.cursor, 0);
         assert!(!app.should_quit);
+        assert!(!app.discovery_in_progress);
+        assert!(app.tests_ready);
         assert!(!app.running);
         assert_eq!(app.focused_pane, FocusedPane::Tree);
         assert!(app.command_log_follow_tail);
+        assert!(app.discovery_status.is_none());
         // Only top-level nodes visible
         assert_eq!(app.visible.len(), 2);
+    }
+
+    #[test]
+    fn streamed_discovery_batches_populate_tree_before_finish() {
+        let mut app = App::new(TestNode::new(&[]), PathBuf::from("/tmp"));
+        let (tx, rx) = mpsc::channel();
+        app.begin_discovery(rx, thread::spawn(|| {}));
+
+        tx.send(DiscoveryStage::DiscoveredTests {
+            test_names: vec!["A.B.Test1".to_string(), "A.C.Test2".to_string()],
+        })
+        .unwrap();
+        app.poll_discovery_events();
+
+        assert!(app.discovery_in_progress);
+        assert_eq!(
+            visible_fqns(&app),
+            vec![
+                "A".to_string(),
+                "A.B.Test1".to_string(),
+                "A.C.Test2".to_string(),
+            ]
+        );
+
+        tx.send(DiscoveryStage::Finished { test_count: 2 }).unwrap();
+        drop(tx);
+        app.poll_discovery_events();
+
+        assert!(!app.discovery_in_progress);
+        assert_eq!(app.status_message.as_deref(), Some("Found 2 tests"));
+    }
+
+    #[test]
+    fn streamed_discovery_preserves_collapsed_root_namespaces() {
+        let mut app = App::new(TestNode::new(&[]), PathBuf::from("/tmp"));
+        let (tx, rx) = mpsc::channel();
+        app.begin_discovery(rx, thread::spawn(|| {}));
+
+        tx.send(DiscoveryStage::DiscoveredTests {
+            test_names: vec!["A.B.Test1".to_string(), "A.C.Test2".to_string()],
+        })
+        .unwrap();
+        app.poll_discovery_events();
+        assert_eq!(
+            visible_fqns(&app),
+            vec![
+                "A".to_string(),
+                "A.B.Test1".to_string(),
+                "A.C.Test2".to_string(),
+            ]
+        );
+
+        app.toggle_expand();
+        assert_eq!(visible_fqns(&app), vec!["A".to_string()]);
+
+        tx.send(DiscoveryStage::DiscoveredTests {
+            test_names: vec!["A.D.Test3".to_string()],
+        })
+        .unwrap();
+        app.poll_discovery_events();
+
+        assert_eq!(visible_fqns(&app), vec!["A".to_string()]);
+    }
+
+    #[test]
+    fn run_selected_waits_for_discovery_to_finish() {
+        let mut app = test_app();
+        let (_tx, rx) = mpsc::channel();
+        app.begin_discovery(rx, thread::spawn(|| {}));
+
+        app.run_selected();
+
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Wait for discovery to finish")
+        );
+        assert!(!app.running);
+    }
+
+    #[test]
+    fn failed_discovery_keeps_tests_blocked() {
+        let mut app = test_app();
+
+        app.apply_discovery_stage(DiscoveryStage::Failed {
+            step: "build",
+            message: "boom".to_string(),
+        });
+        app.run_selected();
+
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Test discovery is not ready")
+        );
+        assert!(!app.running);
     }
 
     #[test]

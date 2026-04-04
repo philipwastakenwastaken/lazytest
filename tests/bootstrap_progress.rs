@@ -326,3 +326,49 @@ fn bootstrap_reports_failed_stage_on_project_discovery_error() {
         ]
     );
 }
+
+#[test]
+fn streaming_bootstrap_returns_before_background_discovery_completes() {
+    let reporter = TrackingReporter::default();
+    let gate = BlockGate::new();
+    let deps = ScriptedBootstrapDeps::project(&reporter, Ok(vec!["A.Test1".to_string()]))
+        .with_discover_gate(gate.clone());
+
+    let mut loaded =
+        bootstrap::bootstrap_streaming_app_with_reporter(Path::new("/workspace"), &deps, &reporter)
+            .unwrap();
+
+    assert!(loaded.app.discovery_in_progress);
+    assert!(
+        gate.wait_until_entered(Duration::from_secs(1)),
+        "streaming bootstrap never entered the background discovery step"
+    );
+    assert_eq!(
+        reporter.stages(),
+        vec![
+            StartupStage::DiscoveringProject,
+            StartupStage::DiscoveringTests,
+        ]
+    );
+
+    gate.release();
+    for _ in 0..100 {
+        loaded.app.poll_discovery_events();
+        if !loaded.app.discovery_in_progress {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    assert!(!loaded.app.discovery_in_progress);
+    assert_eq!(loaded.app.status_message.as_deref(), Some("Found 1 tests"));
+    assert_eq!(
+        loaded
+            .app
+            .visible
+            .iter()
+            .map(|node| node.fqn.as_str())
+            .collect::<Vec<_>>(),
+        vec!["A.Test1"]
+    );
+}

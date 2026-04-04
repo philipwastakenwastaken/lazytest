@@ -24,6 +24,11 @@ pub enum DiscoveryStage {
     Building,
     /// Running `dotnet vstest /ListFullyQualifiedTests` for a specific DLL.
     ListingTests { dll_path: PathBuf },
+    /// A newly discovered batch of fully-qualified tests ready for incremental UI updates.
+    DiscoveredTests {
+        /// The discovered fully-qualified test names.
+        test_names: Vec<String>,
+    },
     /// A shell command that was executed.
     CommandExecuted {
         /// The formatted command string (e.g. `$ dotnet restore`).
@@ -405,7 +410,8 @@ impl DotnetClient {
                 .filter(|l| !l.is_empty())
                 .map(String::from)
                 .collect();
-            all_tests.extend(names);
+            all_tests.extend(names.iter().cloned());
+            reporter.report(DiscoveryStage::DiscoveredTests { test_names: names });
         }
 
         reporter.report(DiscoveryStage::Finished {
@@ -1248,6 +1254,9 @@ mod tests {
                 DiscoveryStage::ListingTests {
                     dll_path: dll.clone(),
                 },
+                DiscoveryStage::DiscoveredTests {
+                    test_names: vec!["A.Test1".to_string(), "B.Test2".to_string()],
+                },
                 DiscoveryStage::Finished { test_count: 2 },
             ]
         );
@@ -1506,6 +1515,9 @@ mod tests {
                     line: "Compiling project".to_string(),
                 },
                 DiscoveryStage::ListingTests { dll_path: dll },
+                DiscoveryStage::DiscoveredTests {
+                    test_names: vec!["A.Test1".to_string()],
+                },
                 DiscoveryStage::Finished { test_count: 1 },
             ]
         );
@@ -1568,7 +1580,13 @@ mod tests {
                 DiscoveryStage::Restoring,
                 DiscoveryStage::Building,
                 DiscoveryStage::ListingTests { dll_path: dll_one },
+                DiscoveryStage::DiscoveredTests {
+                    test_names: vec!["Core.Test1".to_string()],
+                },
                 DiscoveryStage::ListingTests { dll_path: dll_two },
+                DiscoveryStage::DiscoveredTests {
+                    test_names: vec!["Api.Test2".to_string()],
+                },
                 DiscoveryStage::Finished { test_count: 2 },
             ]
         );

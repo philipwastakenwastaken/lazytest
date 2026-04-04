@@ -5,13 +5,15 @@
 //! cursor highlighting.
 
 use ratatui::buffer::Buffer;
+use ratatui::layout::Alignment;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, List, ListItem, Widget};
+use ratatui::widgets::{Block, List, ListItem, Paragraph, Widget, Wrap};
 
 use crate::domain::TestStatus;
 use crate::domain::test_node::FlatNode;
+use crate::tui::STATUS_BAR_TEXT_COLOR;
 
 use super::scroll;
 
@@ -25,6 +27,8 @@ pub struct TestTreeWidget<'a> {
     pub scroll: usize,
     /// Block decoration for the widget.
     pub block: Option<Block<'a>>,
+    /// Placeholder text shown when the tree is empty.
+    pub empty_message: Option<&'a str>,
     /// Style applied to the scrollbar.
     pub scrollbar_style: Style,
 }
@@ -37,6 +41,7 @@ impl<'a> TestTreeWidget<'a> {
             cursor,
             scroll,
             block: None,
+            empty_message: None,
             scrollbar_style: Style::default(),
         }
     }
@@ -44,6 +49,12 @@ impl<'a> TestTreeWidget<'a> {
     /// Set the block decoration.
     pub fn block(mut self, block: Block<'a>) -> Self {
         self.block = Some(block);
+        self
+    }
+
+    /// Set placeholder text to show when there are no nodes.
+    pub fn empty_message(mut self, message: Option<&'a str>) -> Self {
+        self.empty_message = message;
         self
     }
 
@@ -66,6 +77,21 @@ impl Widget for TestTreeWidget<'_> {
         };
 
         if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+
+        if self.nodes.is_empty() {
+            if let Some(message) = self.empty_message {
+                Paragraph::new(message)
+                    .alignment(Alignment::Center)
+                    .style(
+                        Style::default()
+                            .fg(STATUS_BAR_TEXT_COLOR)
+                            .add_modifier(Modifier::ITALIC),
+                    )
+                    .wrap(Wrap { trim: true })
+                    .render(inner, buf);
+            }
             return;
         }
 
@@ -210,5 +236,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn renders_empty_message_when_tree_has_no_nodes() {
+        let backend = TestBackend::new(30, 6);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let nodes: Vec<FlatNode> = vec![];
+
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let widget = TestTreeWidget::new(&nodes, 0, 0)
+                    .block(Block::default().borders(Borders::ALL).title("Tests"))
+                    .empty_message(Some("Discovering tests /\n0 found so far"));
+                frame.render_widget(widget, area);
+            })
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let rendered = (0..6)
+            .map(|y| (0..30).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(rendered.contains("Discovering tests /"));
+        assert!(rendered.contains("0 found so far"));
     }
 }

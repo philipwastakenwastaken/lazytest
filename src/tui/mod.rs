@@ -25,7 +25,7 @@ use self::widgets::test_tree::TestTreeWidget;
 
 const SUMMARY_HEIGHT: u16 = 3;
 const COMMAND_LOG_HEIGHT: u16 = 5;
-const STATUS_BAR_TEXT_COLOR: Color = Color::Rgb(140, 180, 230);
+pub(crate) const STATUS_BAR_TEXT_COLOR: Color = Color::Rgb(140, 180, 230);
 pub(crate) const FOCUS_COLOR: Color = Color::Rgb(110, 165, 110);
 const STATUS_BAR_SEPARATOR: &str = " | ";
 
@@ -132,11 +132,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let (passed, failed, running, not_run) = app.test_counts();
 
     // Left panel: test tree
-    let tree_title = if app.running {
-        " Tests ⟳ "
-    } else {
-        " Tests "
-    };
+    let tree_title = tree_title(app);
+    let tree_placeholder = tree_placeholder_message(app);
     let tree_style = pane_style(app.is_pane_focused(FocusedPane::Tree));
     let tree_block = Block::default()
         .borders(Borders::ALL)
@@ -145,6 +142,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         .title_style(tree_style);
     let tree_widget = TestTreeWidget::new(&app.visible, app.cursor, app.tree_scroll)
         .block(tree_block)
+        .empty_message(tree_placeholder.as_deref())
         .scrollbar_style(tree_style);
     frame.render_widget(tree_widget, layout.tree);
 
@@ -186,11 +184,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
     frame.render_widget(log_widget, layout.command_log);
 
     // Status bar
-    let status_bar = Paragraph::new(status_bar_text(
-        layout.status.width,
-        app.status_message.as_deref(),
-    ))
-    .style(Style::default().fg(STATUS_BAR_TEXT_COLOR));
+    let status_bar = Paragraph::new(status_bar_text(layout.status.width, app.status_text()))
+        .style(Style::default().fg(STATUS_BAR_TEXT_COLOR));
     frame.render_widget(status_bar, layout.status);
 
     // Copy popup overlay
@@ -205,6 +200,32 @@ fn pane_style(is_focused: bool) -> Style {
         Style::default().fg(FOCUS_COLOR)
     } else {
         Style::default()
+    }
+}
+
+fn tree_title(app: &App) -> String {
+    if app.discovery_in_progress {
+        format!(
+            " Tests {} discovering ({}) ",
+            app.discovery_indicator(),
+            app.discovered_test_count()
+        )
+    } else if app.running {
+        " Tests ⟳ ".to_string()
+    } else {
+        " Tests ".to_string()
+    }
+}
+
+fn tree_placeholder_message(app: &App) -> Option<String> {
+    if app.discovery_in_progress && app.visible.is_empty() {
+        Some(format!(
+            "Discovering tests {}\n{} found so far",
+            app.discovery_indicator(),
+            app.discovered_test_count()
+        ))
+    } else {
+        None
     }
 }
 
@@ -380,5 +401,45 @@ mod tests {
             text,
             format!("Copied{STATUS_BAR_SEPARATOR}{}", keys::minimal_help_text())
         );
+    }
+
+    #[test]
+    fn tree_title_shows_discovery_progress_and_count() {
+        let mut app = App::new(
+            crate::domain::TestNode::new(&[]),
+            std::path::PathBuf::from("/tmp"),
+        );
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(|| {});
+        app.begin_discovery(rx, handle);
+        app.tick();
+
+        let title = tree_title(&app);
+
+        assert!(title.contains("discovering"));
+        assert!(title.contains("0"));
+        assert!(title.contains("/"));
+    }
+
+    #[test]
+    fn tree_placeholder_message_only_shows_for_empty_discovery_tree() {
+        let mut app = App::new(
+            crate::domain::TestNode::new(&[]),
+            std::path::PathBuf::from("/tmp"),
+        );
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(|| {});
+        app.begin_discovery(rx, handle);
+
+        let placeholder = tree_placeholder_message(&app);
+        assert!(
+            placeholder
+                .as_deref()
+                .unwrap()
+                .contains("Discovering tests")
+        );
+
+        app.install_test_tree(&["A.Test1".to_string()]);
+        assert!(tree_placeholder_message(&app).is_none());
     }
 }
