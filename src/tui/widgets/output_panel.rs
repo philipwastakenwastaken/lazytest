@@ -5,7 +5,7 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Paragraph, Widget, Wrap};
 
@@ -45,10 +45,31 @@ impl Widget for OutputPanelWidget<'_> {
             .lines
             .iter()
             .map(|l| {
-                let style = if l.contains("✗") || l.contains("Failed") {
-                    Style::default().fg(Color::Red)
-                } else if l.contains("✓") || l.contains("Passed") {
+                let trimmed = l.trim();
+                let style = if l.contains("✗") || trimmed.starts_with("Failed ") {
+                    Style::default()
+                        .fg(Color::Red)
+                        .add_modifier(Modifier::BOLD)
+                } else if l.contains("✓") || trimmed.starts_with("Passed ") {
                     Style::default().fg(Color::Green)
+                } else if trimmed.starts_with("Error Message:")
+                    || trimmed.starts_with("Assert.")
+                    || trimmed.starts_with("Expected:")
+                    || trimmed.starts_with("Actual:")
+                {
+                    Style::default().fg(Color::Red)
+                } else if trimmed.starts_with("Stack Trace:") {
+                    Style::default().fg(Color::DarkGray)
+                } else if trimmed.starts_with("at ") {
+                    Style::default().fg(Color::DarkGray)
+                } else if trimmed == "Test Run Failed." {
+                    Style::default()
+                        .fg(Color::Red)
+                        .add_modifier(Modifier::BOLD)
+                } else if trimmed == "Test Run Successful." {
+                    Style::default()
+                        .fg(Color::Green)
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
                 };

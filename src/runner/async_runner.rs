@@ -145,8 +145,9 @@ fn run_and_stream(
 
 /// Returns `true` for stdout lines that are MSBuild build noise.
 ///
-/// Filters out MSBuild node-prefixed lines, restore/NuGet output,
-/// build lifecycle messages, and test runner boilerplate header lines.
+/// Filters out MSBuild node-prefixed lines, target output, restore/NuGet output,
+/// build lifecycle messages, test runner boilerplate, and xUnit/NUnit lifecycle
+/// lines (which are duplicated in VSTest console output for failures).
 /// Keeps test results, error messages, stack traces, and build errors/warnings.
 fn is_stdout_noise(line: &str) -> bool {
     let trimmed = line.trim();
@@ -163,8 +164,45 @@ fn is_stdout_noise(line: &str) -> bool {
         return true;
     }
 
+    // xUnit/NUnit framework lines — all lifecycle info is duplicated in the
+    // VSTest console logger output, so filter them from the output panel.
+    if trimmed.starts_with("[xUnit.net ") || trimmed.starts_with("[NUnit") {
+        return true;
+    }
+
+    // "No test matches" noise from multi-project solutions (also on stderr,
+    // but dotnet test may route it through stdout too).
+    if trimmed.starts_with("No test matches the given testcase filter") {
+        return true;
+    }
+
+    // MSBuild target output without node prefix:
+    //   "CoreCompile:", "_GenerateSourceLinkFile: Source Link is empty, ..."
+    // These are PascalCase compound words (or _Prefixed) followed by ":"
+    if is_msbuild_target_name(trimmed) {
+        return true;
+    }
+
+    // MSBuild "Skipping target" messages
+    if trimmed.starts_with("Skipping target ") {
+        return true;
+    }
+
+    // Source Link messages
+    if trimmed.starts_with("Source Link") {
+        return true;
+    }
+
     // Build lifecycle noise
-    if trimmed.starts_with("Build started") || trimmed == "Build succeeded." {
+    if trimmed.starts_with("Build started")
+        || trimmed == "Build succeeded."
+        || trimmed == "Build completed."
+    {
+        return true;
+    }
+
+    // Build output paths: "ProjectName -> /path/to/output.dll"
+    if trimmed.contains(" -> ") && (trimmed.ends_with(".dll") || trimmed.ends_with(".exe")) {
         return true;
     }
 
@@ -176,9 +214,13 @@ fn is_stdout_noise(line: &str) -> bool {
         return true;
     }
 
+    // MSBuild diagnostic codes (e.g. "MSB4181: ...")
+    if trimmed.starts_with("MSB") && trimmed.chars().nth(3).is_some_and(|c| c.is_ascii_digit()) {
+        return true;
+    }
+
     // Restore and NuGet noise
     if trimmed.starts_with("Restore:")
-        || trimmed.starts_with("_GetAllRestoreProjectPathItems:")
         || trimmed.starts_with("Assets file has not changed")
         || trimmed.starts_with("Restored ")
         || trimmed.starts_with("NuGet Config files used:")
@@ -187,6 +229,14 @@ fn is_stdout_noise(line: &str) -> bool {
         || trimmed.starts_with("Determining projects to restore")
         || trimmed.starts_with("Building solution configuration")
         || trimmed.contains("certificate chain validation")
+    {
+        return true;
+    }
+
+    // Standalone NuGet config paths and feed URLs
+    if trimmed.contains(".nuget/NuGet/NuGet.Config")
+        || (trimmed.starts_with("https://") && !trimmed.contains(' '))
+        || (trimmed.starts_with("http://") && !trimmed.contains(' '))
     {
         return true;
     }
@@ -207,6 +257,35 @@ fn is_stdout_noise(line: &str) -> bool {
     }
 
     false
+}
+
+/// Returns `true` if the line starts with an MSBuild target name.
+///
+/// MSBuild target names are PascalCase compound words (e.g. `CoreCompile:`,
+/// `CopyFilesToOutputDirectory:`) or underscore-prefixed (e.g. `_GenerateSourceLinkFile:`).
+/// Distinguished from normal words like `Expected:` by requiring at least one
+/// non-initial uppercase letter (indicating a compound PascalCase name).
+fn is_msbuild_target_name(line: &str) -> bool {
+    let Some(colon_pos) = line.find(':') else {
+        return false;
+    };
+    let word = &line[..colon_pos];
+    if word.is_empty() || word.contains(' ') {
+        return false;
+    }
+    let first = word.as_bytes()[0];
+    if !first.is_ascii_uppercase() && first != b'_' {
+        return false;
+    }
+    if !word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return false;
+    }
+    // Underscore-prefixed targets (e.g. _GenerateSourceLinkFile)
+    if first == b'_' {
+        return true;
+    }
+    // PascalCase compound word: must have an uppercase letter after position 0
+    word.as_bytes()[1..].iter().any(|b| b.is_ascii_uppercase())
 }
 
 /// Returns `true` if the line starts with an MSBuild node prefix like `1>`, `3:6>`.
@@ -455,5 +534,124 @@ mod tests {
         assert!(!has_msbuild_prefix(">No number"));
         assert!(!has_msbuild_prefix("1:>Missing second number"));
         assert!(!has_msbuild_prefix("0 Warning(s)"));
+    }
+
+    // ── MSBuild target name detection ──
+
+    #[test]
+    fn msbuild_target_names_are_noise() {
+        assert!(is_stdout_noise("CoreGenerateAssemblyInfo:"));
+        assert!(is_stdout_noise("CoreCompile:"));
+        assert!(is_stdout_noise("CopyFilesToOutputDirectory:"));
+        assert!(is_stdout_noise(
+            "CopyFilesToOutputDirectory: Sandbox.Core -> /path/to/dll"
+        ));
+        assert!(is_stdout_noise("GenerateBuildDependencyFile:"));
+        assert!(is_stdout_noise("GenerateBuildRuntimeConfigurationFiles:"));
+        assert!(is_stdout_noise("GenerateTargetFrameworkMonikerAttribute:"));
+        assert!(is_stdout_noise("_GenerateSourceLinkFile:"));
+        assert!(is_stdout_noise(
+            "_GenerateSourceLinkFile: Source Link is empty, file '...' does not exist."
+        ));
+        assert!(is_stdout_noise("_CopyOutOfDateSourceItemsToOutputDirectory:"));
+        assert!(is_stdout_noise("BuildProject:"));
+        assert!(is_stdout_noise("BuildProject: Build started, please wait..."));
+        assert!(is_stdout_noise("BuildProject: Build completed."));
+    }
+
+    #[test]
+    fn target_name_does_not_match_test_output() {
+        // These look like target names but are actually test output
+        assert!(!is_stdout_noise("  Expected: 3"));
+        assert!(!is_stdout_noise("  Actual:   3.333"));
+        assert!(!is_stdout_noise("  Error Message:"));
+        assert!(!is_stdout_noise("  Stack Trace:"));
+        assert!(!is_stdout_noise("  Passed: 4"));
+        assert!(!is_stdout_noise("  Failed: 1"));
+    }
+
+    #[test]
+    fn skipping_target_is_noise() {
+        assert!(is_stdout_noise(
+            "Skipping target \"GenerateTargetFrameworkMonikerAttribute\" because all output files are up-to-date with respect to the input files."
+        ));
+        assert!(is_stdout_noise(
+            "Skipping target \"CoreCompile\" because all output files are up-to-date with respect to the input files."
+        ));
+    }
+
+    #[test]
+    fn source_link_is_noise() {
+        assert!(is_stdout_noise(
+            "Source Link is empty, file 'obj/Debug/net8.0/Sandbox.Core.sourcelink.json' does not exist."
+        ));
+    }
+
+    #[test]
+    fn build_completed_is_noise() {
+        assert!(is_stdout_noise("Build completed."));
+    }
+
+    #[test]
+    fn build_output_path_is_noise() {
+        assert!(is_stdout_noise(
+            "Sandbox.Core -> /Users/user/dev/project/bin/Debug/net8.0/Sandbox.Core.dll"
+        ));
+        assert!(is_stdout_noise(
+            "Sandbox.Core.Tests -> /path/to/Sandbox.Core.Tests.dll"
+        ));
+    }
+
+    #[test]
+    fn msbuild_diagnostic_code_is_noise() {
+        assert!(is_stdout_noise(
+            "MSB4181: The \"Microsoft.TestPlatform.Build.Tasks.VSTestTask\" task returned false but did not log an error."
+        ));
+    }
+
+    #[test]
+    fn xunit_lines_in_stdout_are_noise() {
+        assert!(is_stdout_noise(
+            "[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.4.5+1caef2f33e (64-bit .NET 8.0.15)"
+        ));
+        assert!(is_stdout_noise("[xUnit.net 00:00:00.16] Discovering: Sandbox.Core.Tests"));
+        assert!(is_stdout_noise("[xUnit.net 00:00:00.18] Discovered: Sandbox.Core.Tests"));
+        assert!(is_stdout_noise("[xUnit.net 00:00:00.18] Starting: Sandbox.Core.Tests"));
+        assert!(is_stdout_noise("[xUnit.net 00:00:00.22] Finished: Sandbox.Core.Tests"));
+        // Even failure lines are filtered (duplicated in VSTest console output)
+        assert!(is_stdout_noise(
+            "[xUnit.net 00:00:00.28] Sandbox.Core.Tests.Math.CalculatorDivideTests.Divide [FAIL]"
+        ));
+        assert!(is_stdout_noise("[xUnit.net 00:00:00.28] Assert.Equal() Failure"));
+    }
+
+    #[test]
+    fn no_test_matches_in_stdout_is_noise() {
+        assert!(is_stdout_noise(
+            "No test matches the given testcase filter `FullyQualifiedName=Foo.Bar` in /path/to/Other.dll"
+        ));
+    }
+
+    #[test]
+    fn nuget_paths_and_urls_are_noise() {
+        assert!(is_stdout_noise("/Users/user/.nuget/NuGet/NuGet.Config"));
+        assert!(is_stdout_noise("https://api.nuget.org/v3/index.json"));
+    }
+
+    #[test]
+    fn is_msbuild_target_name_detection() {
+        assert!(is_msbuild_target_name("CoreCompile:"));
+        assert!(is_msbuild_target_name("BuildProject: Build started"));
+        assert!(is_msbuild_target_name("_GenerateSourceLinkFile: something"));
+        assert!(!is_msbuild_target_name("Expected: 3"));
+        assert!(!is_msbuild_target_name("Actual: 5"));
+        assert!(!is_msbuild_target_name("Error Message:"));
+        assert!(!is_msbuild_target_name("Stack Trace:"));
+        assert!(!is_msbuild_target_name("no colon here"));
+        assert!(!is_msbuild_target_name("lowercase:"));
+        assert!(!is_msbuild_target_name(""));
+        assert!(!is_msbuild_target_name("Passed: 4"));
+        assert!(!is_msbuild_target_name("Failed: 1"));
+        assert!(!is_msbuild_target_name("Total: 5"));
     }
 }
