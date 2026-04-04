@@ -96,17 +96,17 @@ pub fn popup_action_from_key(key: KeyEvent) -> PopupAction {
 
 /// Full-length help text for wide status bars.
 pub fn help_text() -> &'static str {
-    "Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
+    "Filter: / | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
 }
 
 /// Medium-length help text for narrower status bars.
 pub fn compact_help_text() -> &'static str {
-    "Focus: h/l | Move: j/k | Scroll: C-y/e | Run: Enter | Quit: q"
+    "Filter: / | Focus: h/l | Move: j/k | Scroll: C-y/e | Run: Enter | Quit: q"
 }
 
 /// Minimal help text for very narrow status bars.
 pub fn minimal_help_text() -> &'static str {
-    "Focus: h/l | Scroll: C-y/e | Run: Enter | Quit: q"
+    "Filter: / | Run: Enter | Quit: q"
 }
 
 #[cfg(test)]
@@ -225,7 +225,7 @@ mod tests {
     fn help_text_uses_action_keybind_format() {
         assert_eq!(
             help_text(),
-            "Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
+            "Filter: / | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
         );
     }
 
@@ -234,17 +234,14 @@ mod tests {
         assert!(compact_help_text().len() < help_text().len());
         assert_eq!(
             compact_help_text(),
-            "Focus: h/l | Move: j/k | Scroll: C-y/e | Run: Enter | Quit: q"
+            "Filter: / | Focus: h/l | Move: j/k | Scroll: C-y/e | Run: Enter | Quit: q"
         );
     }
 
     #[test]
     fn minimal_help_text_is_shortest() {
         assert!(minimal_help_text().len() < compact_help_text().len());
-        assert_eq!(
-            minimal_help_text(),
-            "Focus: h/l | Scroll: C-y/e | Run: Enter | Quit: q"
-        );
+        assert_eq!(minimal_help_text(), "Filter: / | Run: Enter | Quit: q");
     }
 
     #[test]

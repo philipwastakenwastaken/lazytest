@@ -123,6 +123,30 @@ impl TestNode {
         result
     }
 
+    /// Flatten only tests whose full FQN matches `filter`, along with the
+    /// ancestor namespaces needed to show those matches in context.
+    pub fn flatten_filtered_visible(&self, filter: &str) -> Vec<FlatNode> {
+        let normalized_filter = filter.trim().to_lowercase();
+        if normalized_filter.is_empty() {
+            return self.flatten_visible(&HashSet::new());
+        }
+
+        let mut result = Vec::new();
+        if let TestNode::Namespace(children) = self {
+            for (name, child) in children {
+                Self::flatten_filtered_recursive(
+                    child,
+                    name,
+                    name,
+                    0,
+                    &normalized_filter,
+                    &mut result,
+                );
+            }
+        }
+        result
+    }
+
     fn flatten_recursive(
         node: &TestNode,
         name: &str,
@@ -167,6 +191,63 @@ impl TestNode {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    fn flatten_filtered_recursive(
+        node: &TestNode,
+        name: &str,
+        fqn: &str,
+        depth: usize,
+        filter: &str,
+        out: &mut Vec<FlatNode>,
+    ) -> bool {
+        match node {
+            TestNode::Test(status) => {
+                if fqn.to_lowercase().contains(filter) {
+                    out.push(FlatNode {
+                        depth,
+                        name: name.to_owned(),
+                        fqn: fqn.to_owned(),
+                        is_leaf: true,
+                        is_expanded: false,
+                        status: *status,
+                    });
+                    true
+                } else {
+                    false
+                }
+            }
+            TestNode::Namespace(children) => {
+                let mut child_rows = Vec::new();
+                let mut has_match = false;
+
+                for (child_name, child_node) in children {
+                    let child_fqn = format!("{fqn}.{child_name}");
+                    has_match |= Self::flatten_filtered_recursive(
+                        child_node,
+                        child_name,
+                        &child_fqn,
+                        depth + 1,
+                        filter,
+                        &mut child_rows,
+                    );
+                }
+
+                if has_match {
+                    out.push(FlatNode {
+                        depth,
+                        name: name.to_owned(),
+                        fqn: fqn.to_owned(),
+                        is_leaf: false,
+                        is_expanded: true,
+                        status: node.aggregate_status(),
+                    });
+                    out.extend(child_rows);
+                }
+
+                has_match
             }
         }
     }
@@ -463,6 +544,55 @@ mod tests {
         assert_eq!(flat[2].name, "Test1");
         assert!(flat[2].is_leaf);
         assert_eq!(flat[2].fqn, "A.B.Test1");
+    }
+
+    #[test]
+    fn flatten_filtered_visible_keeps_matching_ancestors() {
+        let tree = sample_tree();
+
+        let flat = tree.flatten_filtered_visible("Test1");
+
+        assert_eq!(
+            flat.iter()
+                .map(|node| node.fqn.as_str())
+                .collect::<Vec<_>>(),
+            vec!["A", "A.B", "A.B.Test1"]
+        );
+        assert!(flat[0].is_expanded);
+        assert!(flat[1].is_expanded);
+        assert!(flat[2].is_leaf);
+    }
+
+    #[test]
+    fn flatten_filtered_visible_is_case_insensitive() {
+        let tree = sample_tree();
+
+        let flat = tree.flatten_filtered_visible("a.c.test3");
+
+        assert_eq!(
+            flat.iter()
+                .map(|node| node.fqn.as_str())
+                .collect::<Vec<_>>(),
+            vec!["A", "A.C", "A.C.Test3"]
+        );
+    }
+
+    #[test]
+    fn flatten_filtered_visible_handles_compressed_namespaces() {
+        let names = vec![
+            "Company.Project.Area.Test1".to_string(),
+            "Company.Project.Other.Test2".to_string(),
+        ];
+        let tree = TestNode::new(&names).compress();
+
+        let flat = tree.flatten_filtered_visible("area.test1");
+
+        assert_eq!(
+            flat.iter()
+                .map(|node| node.fqn.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Company.Project", "Company.Project.Area.Test1"]
+        );
     }
 
     #[test]

@@ -184,7 +184,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     frame.render_widget(log_widget, layout.command_log);
 
     // Status bar
-    let status_bar = Paragraph::new(status_bar_text(layout.status.width, app.status_text()))
+    let status_bar = Paragraph::new(footer_text(layout.status.width, app))
         .style(Style::default().fg(STATUS_BAR_TEXT_COLOR));
     frame.render_widget(status_bar, layout.status);
 
@@ -218,7 +218,9 @@ fn tree_title(app: &App) -> String {
 }
 
 fn tree_placeholder_message(app: &App) -> Option<String> {
-    if app.discovery_in_progress && app.visible.is_empty() {
+    if app.has_active_filter() && app.visible.is_empty() {
+        Some(format!("No tests match \"{}\"", app.filter_query()))
+    } else if app.discovery_in_progress && app.visible.is_empty() {
         Some(format!(
             "Discovering tests {}\n{} found so far",
             app.discovery_indicator(),
@@ -227,6 +229,49 @@ fn tree_placeholder_message(app: &App) -> Option<String> {
     } else {
         None
     }
+}
+
+fn footer_text(width: u16, app: &App) -> String {
+    if app.is_filter_visible() {
+        filter_bar_text(width, app.filter_query(), app.is_filter_editing())
+    } else {
+        status_bar_text(width, app.status_text())
+    }
+}
+
+fn filter_bar_text(width: u16, query: &str, editing: bool) -> String {
+    let max_width = usize::from(width);
+    if max_width == 0 {
+        return String::new();
+    }
+
+    let prefix = "Filter: ";
+    let suffix = if editing { "_" } else { "" };
+    let content = format!("{query}{suffix}");
+    let prefix_width = prefix.chars().count();
+
+    if prefix_width >= max_width {
+        return truncate_text(prefix, max_width);
+    }
+
+    let available = max_width - prefix_width;
+    if content.chars().count() <= available {
+        return format!("{prefix}{content}");
+    }
+
+    if available <= 3 {
+        return format!("{prefix}{}", ".".repeat(available));
+    }
+
+    let tail: String = content
+        .chars()
+        .rev()
+        .take(available - 3)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("{prefix}...{tail}")
 }
 
 fn status_bar_text(width: u16, status_message: Option<&str>) -> String {
@@ -377,7 +422,7 @@ mod tests {
 
     #[test]
     fn status_bar_text_uses_compact_help_for_medium_widths() {
-        let text = status_bar_text(70, None);
+        let text = status_bar_text(keys::compact_help_text().chars().count() as u16, None);
         assert_eq!(text, keys::compact_help_text());
     }
 
@@ -401,6 +446,33 @@ mod tests {
             text,
             format!("Copied{STATUS_BAR_SEPARATOR}{}", keys::minimal_help_text())
         );
+    }
+
+    #[test]
+    fn footer_text_prefers_filter_bar_when_filter_is_visible() {
+        let mut app = App::new(
+            crate::domain::TestNode::new(&[]),
+            std::path::PathBuf::from("/tmp"),
+        );
+        app.handle_filter_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('/'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        app.handle_filter_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('a'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+
+        let text = footer_text(40, &app);
+
+        assert_eq!(text, "Filter: a_");
+    }
+
+    #[test]
+    fn filter_bar_text_truncates_from_the_left() {
+        let text = filter_bar_text(12, "very-long-filter", true);
+
+        assert_eq!(text, "Filter: ..._");
     }
 
     #[test]
@@ -441,5 +513,26 @@ mod tests {
 
         app.install_test_tree(&["A.Test1".to_string()]);
         assert!(tree_placeholder_message(&app).is_none());
+    }
+
+    #[test]
+    fn tree_placeholder_message_shows_filter_no_results() {
+        let mut app = App::new(
+            crate::domain::TestNode::new(&[]),
+            std::path::PathBuf::from("/tmp"),
+        );
+        app.handle_filter_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('/'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        app.handle_filter_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('x'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+
+        assert_eq!(
+            tree_placeholder_message(&app).as_deref(),
+            Some("No tests match \"x\"")
+        );
     }
 }

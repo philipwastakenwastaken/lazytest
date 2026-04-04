@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 
 use crate::domain::test_node::FlatNode;
@@ -121,6 +121,10 @@ pub struct App {
     pub focused_pane: FocusedPane,
     /// Whether the copy popup is currently visible.
     pub show_copy_popup: bool,
+    /// The active test-name filter query.
+    filter_query: String,
+    /// Whether the footer is currently editing the filter query.
+    filter_editing: bool,
     /// All test names accumulated so far during background discovery.
     discovered_test_names: Vec<String>,
     /// Animation frame for the startup discovery indicator.
@@ -213,6 +217,8 @@ impl App {
             command_log_follow_tail: true,
             focused_pane: FocusedPane::Tree,
             show_copy_popup: false,
+            filter_query: String::new(),
+            filter_editing: false,
             discovered_test_names: Vec::new(),
             discovery_indicator_frame: 0,
             known_root_namespaces: HashSet::new(),
@@ -244,13 +250,13 @@ impl App {
             Action::FocusPrev => self.focus_prev(),
             Action::FocusNext => self.focus_next(),
             Action::ToggleExpand => {
-                if self.focused_pane == FocusedPane::Tree {
+                if self.focused_pane == FocusedPane::Tree && !self.has_active_filter() {
                     self.toggle_expand();
                     self.ensure_tree_cursor_visible(area);
                 }
             }
             Action::CollapseOrParent => {
-                if self.focused_pane == FocusedPane::Tree {
+                if self.focused_pane == FocusedPane::Tree && !self.has_active_filter() {
                     self.collapse_or_parent();
                     self.ensure_tree_cursor_visible(area);
                 }
@@ -272,6 +278,26 @@ impl App {
     /// Clear the current status-bar notice.
     pub fn clear_status_message(&mut self) {
         self.status_message = None;
+    }
+
+    /// Return whether a non-empty test filter is currently applied.
+    pub fn has_active_filter(&self) -> bool {
+        !self.filter_query.is_empty()
+    }
+
+    /// Return whether the filter footer should currently be visible.
+    pub fn is_filter_visible(&self) -> bool {
+        self.filter_editing || self.has_active_filter()
+    }
+
+    /// Return whether the filter bar is actively editing text.
+    pub fn is_filter_editing(&self) -> bool {
+        self.filter_editing
+    }
+
+    /// Return the current test filter query.
+    pub fn filter_query(&self) -> &str {
+        &self.filter_query
     }
 
     /// Return the current status-bar text, preferring explicit user notices.
@@ -306,6 +332,53 @@ impl App {
         self.discovered_test_names = test_names.to_vec();
         self.discovery_indicator_frame = 0;
         self.rebuild_tree_from_names(test_names, true);
+    }
+
+    /// Handle a key intended for the slash filter, returning whether it was consumed.
+    pub fn handle_filter_key(&mut self, key: KeyEvent) -> bool {
+        if self.filter_editing {
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+                return false;
+            }
+
+            match key.code {
+                KeyCode::Enter => {
+                    self.filter_editing = false;
+                    true
+                }
+                KeyCode::Esc => {
+                    self.clear_filter();
+                    true
+                }
+                KeyCode::Backspace => {
+                    self.filter_query.pop();
+                    self.refresh_visible_preserving_selection();
+                    true
+                }
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    self.filter_query.push(c);
+                    self.refresh_visible_preserving_selection();
+                    true
+                }
+                _ => true,
+            }
+        } else if key.code == KeyCode::Esc && self.has_active_filter() {
+            self.clear_filter();
+            true
+        } else if key.code == KeyCode::Char('/')
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            self.filter_editing = true;
+            true
+        } else {
+            false
+        }
     }
 
     /// Advance any lightweight UI animations.
@@ -964,6 +1037,33 @@ impl App {
         self.refresh_visible();
     }
 
+    fn clear_filter(&mut self) {
+        self.filter_query.clear();
+        self.filter_editing = false;
+        self.refresh_visible_preserving_selection();
+    }
+
+    fn refresh_visible_preserving_selection(&mut self) {
+        let selected_fqn = self.selected_node_text();
+        self.refresh_visible();
+
+        if let Some(selected_fqn) = selected_fqn {
+            if let Some(index) = self
+                .visible
+                .iter()
+                .position(|node| node.fqn == selected_fqn)
+            {
+                self.cursor = index;
+            } else {
+                self.cursor = 0;
+            }
+        } else {
+            self.cursor = 0;
+        }
+
+        self.tree_scroll = self.tree_scroll.min(self.visible.len().saturating_sub(1));
+    }
+
     fn sync_root_namespace_expansions(&mut self) {
         self.expanded = self
             .expanded
@@ -990,7 +1090,11 @@ impl App {
 
     /// Rebuild the visible node list from the tree and expanded set.
     pub fn refresh_visible(&mut self) {
-        self.visible = self.tree.flatten_visible(&self.expanded);
+        self.visible = if self.has_active_filter() {
+            self.tree.flatten_filtered_visible(&self.filter_query)
+        } else {
+            self.tree.flatten_visible(&self.expanded)
+        };
         // Clamp cursor
         if !self.visible.is_empty() && self.cursor >= self.visible.len() {
             self.cursor = self.visible.len() - 1;
@@ -1191,6 +1295,10 @@ mod tests {
         app.visible.iter().map(|node| node.fqn.clone()).collect()
     }
 
+    fn filter_key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
     #[test]
     fn initial_state() {
         let app = test_app();
@@ -1298,6 +1406,67 @@ mod tests {
             Some("Test discovery is not ready")
         );
         assert!(!app.running);
+    }
+
+    #[test]
+    fn filter_typing_updates_visible_live() {
+        let mut app = test_app();
+
+        assert!(app.handle_filter_key(filter_key(KeyCode::Char('/'))));
+        assert!(app.handle_filter_key(filter_key(KeyCode::Char('t'))));
+        assert!(app.handle_filter_key(filter_key(KeyCode::Char('e'))));
+        assert!(app.handle_filter_key(filter_key(KeyCode::Char('s'))));
+        assert!(app.handle_filter_key(filter_key(KeyCode::Char('t'))));
+        assert!(app.handle_filter_key(filter_key(KeyCode::Char('1'))));
+
+        assert!(app.is_filter_visible());
+        assert!(app.is_filter_editing());
+        assert_eq!(app.filter_query(), "test1");
+        assert_eq!(visible_fqns(&app), vec!["A", "A.B", "A.B.Test1"]);
+    }
+
+    #[test]
+    fn enter_keeps_filter_applied_and_escape_clears_it() {
+        let mut app = test_app();
+
+        app.handle_filter_key(filter_key(KeyCode::Char('/')));
+        app.handle_filter_key(filter_key(KeyCode::Char('t')));
+        app.handle_filter_key(filter_key(KeyCode::Char('e')));
+        app.handle_filter_key(filter_key(KeyCode::Char('s')));
+        app.handle_filter_key(filter_key(KeyCode::Char('t')));
+        app.handle_filter_key(filter_key(KeyCode::Char('1')));
+        app.handle_filter_key(filter_key(KeyCode::Enter));
+
+        assert!(app.has_active_filter());
+        assert!(app.is_filter_visible());
+        assert!(!app.is_filter_editing());
+        assert_eq!(visible_fqns(&app), vec!["A", "A.B", "A.B.Test1"]);
+
+        app.handle_filter_key(filter_key(KeyCode::Esc));
+
+        assert!(!app.has_active_filter());
+        assert!(!app.is_filter_visible());
+        assert_eq!(app.filter_query(), "");
+        assert_eq!(visible_fqns(&app), vec!["A", "D"]);
+    }
+
+    #[test]
+    fn expand_actions_do_nothing_while_filter_is_active() {
+        let mut app = test_app();
+
+        app.handle_filter_key(filter_key(KeyCode::Char('/')));
+        app.handle_filter_key(filter_key(KeyCode::Char('t')));
+        app.handle_filter_key(filter_key(KeyCode::Char('e')));
+        app.handle_filter_key(filter_key(KeyCode::Char('s')));
+        app.handle_filter_key(filter_key(KeyCode::Char('t')));
+        app.handle_filter_key(filter_key(KeyCode::Char('1')));
+        app.handle_filter_key(filter_key(KeyCode::Enter));
+
+        let filtered_before = visible_fqns(&app);
+        app.handle_action_in_area(Action::ToggleExpand, test_area());
+        app.handle_action_in_area(Action::CollapseOrParent, test_area());
+
+        assert_eq!(visible_fqns(&app), filtered_before);
     }
 
     #[test]
