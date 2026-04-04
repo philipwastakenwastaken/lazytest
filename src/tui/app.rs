@@ -309,6 +309,15 @@ impl App {
     pub fn apply_test_event(&mut self, event: TestEvent) {
         match event {
             TestEvent::OutputLine(line) => {
+                // Collapse consecutive blank lines to at most one.
+                let is_blank = line.trim().is_empty();
+                let last_blank = self
+                    .output_lines
+                    .last()
+                    .is_some_and(|l| l.trim().is_empty());
+                if is_blank && last_blank {
+                    return;
+                }
                 self.output_lines.push(line);
                 self.output_scroll = self.output_lines.len().saturating_sub(1);
             }
