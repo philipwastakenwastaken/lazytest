@@ -28,6 +28,8 @@ pub enum Action {
     RunMarked,
     /// Toggle failures-only tree mode.
     ToggleFailuresOnly,
+    /// Toggle the output pane between all output and selected-node output.
+    ToggleOutputScope,
     /// Re-run the failed tests from the last completed run.
     RerunFailed,
     /// Re-discover tests from the project.
@@ -84,6 +86,7 @@ pub fn action_from_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('m') => Some(Action::ToggleMark),
         KeyCode::Char('M') => Some(Action::RunMarked),
         KeyCode::Char('f') => Some(Action::ToggleFailuresOnly),
+        KeyCode::Char('o') => Some(Action::ToggleOutputScope),
         KeyCode::Char('R') => Some(Action::RerunFailed),
         KeyCode::Char('r') => Some(Action::Rediscover),
         KeyCode::Char('y') => Some(Action::OpenCopyPopup),
@@ -108,12 +111,12 @@ pub fn popup_action_from_key(key: KeyEvent) -> PopupAction {
 
 /// Full-length help text for wide status bars.
 pub fn help_text() -> &'static str {
-    "Filter: / | Mark: m | Run marked: M | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
+    "Filter: / | Mark: m | Run marked: M | Failures: f | Output: o | Rerun: R | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
 }
 
 /// Medium-length help text for narrower status bars.
 pub fn compact_help_text() -> &'static str {
-    "Filter: / | Mark: m | Run marked: M | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Run: Enter | Quit: q"
+    "Filter: / | Mark: m | Run marked: M | Failures: f | Output: o | Rerun: R | Focus: h/l | Move: j/k | Run: Enter | Quit: q"
 }
 
 /// Minimal help text for very narrow status bars.
@@ -207,6 +210,10 @@ mod tests {
             Some(Action::ToggleFailuresOnly)
         );
         assert_eq!(
+            action_from_key(key(KeyCode::Char('o'))),
+            Some(Action::ToggleOutputScope)
+        );
+        assert_eq!(
             action_from_key(key(KeyCode::Char('R'))),
             Some(Action::RerunFailed)
         );
@@ -253,7 +260,7 @@ mod tests {
     fn help_text_uses_action_keybind_format() {
         assert_eq!(
             help_text(),
-            "Filter: / | Mark: m | Run marked: M | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
+            "Filter: / | Mark: m | Run marked: M | Failures: f | Output: o | Rerun: R | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
         );
     }
 
@@ -262,7 +269,7 @@ mod tests {
         assert!(compact_help_text().len() < help_text().len());
         assert_eq!(
             compact_help_text(),
-            "Filter: / | Mark: m | Run marked: M | Failures: f | Rerun: R | Focus: h/l | Move: j/k | Run: Enter | Quit: q"
+            "Filter: / | Mark: m | Run marked: M | Failures: f | Output: o | Rerun: R | Focus: h/l | Move: j/k | Run: Enter | Quit: q"
         );
     }
 

@@ -7,12 +7,13 @@ A terminal user interface (TUI) for discovering and running C# (.NET) tests — 
 - **Auto-detect** `.sln` or `.csproj` test projects from the current directory
 - **Namespace tree** — browse tests as an expandable/collapsible hierarchy
 - **Live output** — test results stream in real-time in the right panel
+- **Selected output view** — toggle the Output pane between all output and the currently selected test/node's correlated lines
 - **Streaming discovery** — the UI opens immediately while tests stream into the tree
 - **Live filtering** — press `/` to narrow tests as you type
 - **Multi-select runs** — mark unrelated tests or namespaces and run them together
 - **Failure workflow** — toggle a failures-only tree view and rerun the last failed tests
 - **Run overview band** — persistent passed/failed/running/not-run counts stay visible near the output
-- **Clipboard copy** — yank the full output panel to the system clipboard
+- **Clipboard copy** — yank the current output view to the system clipboard
 - **Scrollable panes** — tree, output, and command log all support keyboard and mouse-wheel scrolling
 - **Mouse interaction** — click a pane to focus it, click a tree node to select it, or hover and scroll a pane with the wheel
 - **Status icons** — `✓` passed, `✗` failed, `○` not run, `⟳` running
@@ -96,6 +97,7 @@ The app will:
 | `m` | Mark or unmark the current row |
 | `M` | Run all marked rows together |
 | `f` | Toggle failures-only view |
+| `o` | Toggle the Output pane between all output and the selected node's correlated output |
 | `R` | Rerun failed tests from the last completed run |
 | `/` | Start typing a live test filter |
 | `Esc` | Clear the active filter |

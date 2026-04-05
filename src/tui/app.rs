@@ -18,6 +18,7 @@ use crate::domain::test_node::FlatNode;
 use crate::domain::{TestEvent, TestNode, TestStatus};
 use crate::runner::dotnet::{DiscoveryStage, OutputStream};
 use crate::runner::launcher::DotnetLauncher;
+use crate::runner::output_parser;
 use crate::runner::{self, TestRunHandle};
 use crate::tui::clipboard::{Clipboard, SystemClipboard};
 use crate::tui::keys::{Action, PopupAction};
@@ -81,6 +82,24 @@ impl FocusedPane {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputScope {
+    All,
+    Selected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AttributedOutputLine {
+    fqn: String,
+    line: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FailureOutputCapture {
+    fqn: String,
+    saw_detail: bool,
+}
+
 /// The main application state.
 pub struct App {
     /// The test namespace tree with statuses.
@@ -97,6 +116,14 @@ pub struct App {
     pub output_lines: Vec<String>,
     /// Scroll offset for the output panel.
     pub output_scroll: usize,
+    /// Which output view is active in the output panel.
+    output_scope: OutputScope,
+    /// Cached lines for the selected-node output view.
+    selected_output_lines: Vec<String>,
+    /// Per-test lines that can be correlated confidently.
+    attributed_output_lines: Vec<AttributedOutputLine>,
+    /// Failed test whose detail block is currently being correlated.
+    failure_output_capture: Option<FailureOutputCapture>,
     /// Whether startup discovery is currently running in the background.
     pub discovery_in_progress: bool,
     /// Whether the current tree is fully ready for test execution.
@@ -211,6 +238,10 @@ impl App {
             tree_scroll: 0,
             output_lines: Vec::new(),
             output_scroll: 0,
+            output_scope: OutputScope::All,
+            selected_output_lines: Vec::new(),
+            attributed_output_lines: Vec::new(),
+            failure_output_capture: None,
             discovery_in_progress: false,
             tests_ready: true,
             running: false,
@@ -286,6 +317,7 @@ impl App {
                 }
             }
             Action::ToggleFailuresOnly => self.toggle_failures_only(),
+            Action::ToggleOutputScope => self.toggle_output_scope(),
             Action::RerunFailed => self.rerun_failed(),
             Action::OpenCopyPopup => self.open_copy_popup(),
             Action::GoTop => self.go_top_action(area),
@@ -437,28 +469,36 @@ impl App {
 
     /// Move the cursor up one row.
     pub fn move_up(&mut self) {
+        let previous_selection = self.selected_node_text();
         if self.cursor > 0 {
             self.cursor -= 1;
         }
+        self.refresh_selected_output_after_selection_change(previous_selection);
     }
 
     /// Move the cursor down one row.
     pub fn move_down(&mut self) {
+        let previous_selection = self.selected_node_text();
         if !self.visible.is_empty() && self.cursor < self.visible.len() - 1 {
             self.cursor += 1;
         }
+        self.refresh_selected_output_after_selection_change(previous_selection);
     }
 
     /// Jump to the first row.
     pub fn go_top(&mut self) {
+        let previous_selection = self.selected_node_text();
         self.cursor = 0;
+        self.refresh_selected_output_after_selection_change(previous_selection);
     }
 
     /// Jump to the last row.
     pub fn go_bottom(&mut self) {
+        let previous_selection = self.selected_node_text();
         if !self.visible.is_empty() {
             self.cursor = self.visible.len() - 1;
         }
+        self.refresh_selected_output_after_selection_change(previous_selection);
     }
 
     /// Handle a mouse event in the terminal.
@@ -514,6 +554,7 @@ impl App {
 
     /// Collapse the selected namespace, or move to its parent if already collapsed.
     pub fn collapse_or_parent(&mut self) {
+        let previous_selection = self.selected_node_text();
         if let Some(node) = self.visible.get(self.cursor) {
             if !node.is_leaf && self.expanded.contains(&node.fqn) {
                 // Collapse this node
@@ -534,6 +575,7 @@ impl App {
                 }
             }
         }
+        self.refresh_selected_output_after_selection_change(previous_selection);
     }
 
     /// Run tests for the selected node.
@@ -574,17 +616,53 @@ impl App {
 
     /// Serialize the current output panel contents for clipboard use.
     pub fn output_text(&self) -> Option<String> {
-        if self.output_lines.is_empty() {
+        let lines = self.displayed_output_lines();
+        if lines.is_empty() {
             None
         } else {
-            Some(self.output_lines.join("\n"))
+            Some(lines.join("\n"))
         }
+    }
+
+    /// Return the lines currently shown in the output panel.
+    pub fn displayed_output_lines(&self) -> &[String] {
+        match self.output_scope {
+            OutputScope::All => &self.output_lines,
+            OutputScope::Selected => &self.selected_output_lines,
+        }
+    }
+
+    /// Return whether the output pane is showing selected-node output.
+    pub fn output_scope_is_selected(&self) -> bool {
+        self.output_scope == OutputScope::Selected
+    }
+
+    /// Return the selected node label driving the selected-output view.
+    pub fn selected_output_target_label(&self) -> Option<String> {
+        self.output_scope_is_selected()
+            .then(|| self.selected_node_text())
+            .flatten()
+    }
+
+    /// Return placeholder text for the output panel when the current view has no lines.
+    pub fn output_empty_message(&self) -> Option<String> {
+        if !self.output_scope_is_selected() || !self.displayed_output_lines().is_empty() {
+            return None;
+        }
+
+        Some(match self.selected_node_text() {
+            Some(fqn) => format!("No correlated output for {fqn}\nPress o to show all output"),
+            None => "No test selected\nPress o to show all output".to_string(),
+        })
     }
 
     /// Apply a single test event to the app state.
     pub fn apply_test_event(&mut self, event: TestEvent) {
         match event {
-            TestEvent::OutputLine(line) => self.append_output_line(line),
+            TestEvent::OutputLine(line) => {
+                self.append_output_line(line.clone());
+                self.capture_failure_output(line);
+            }
             TestEvent::TestResult {
                 fqn,
                 passed,
@@ -603,12 +681,18 @@ impl App {
                 if self.first_result_line.is_none() {
                     self.first_result_line = Some(self.output_lines.len());
                 }
-                self.append_output_line(result_line);
+                self.append_output_line(result_line.clone());
+                self.append_attributed_output_line(&fqn, result_line);
+                self.failure_output_capture = (!passed).then_some(FailureOutputCapture {
+                    fqn,
+                    saw_detail: false,
+                });
             }
             TestEvent::CommandLog(cmd) => {
                 self.command_log.push(cmd);
             }
             TestEvent::Finished => {
+                self.failure_output_capture = None;
                 self.last_run_failed_tests = Some(self.snapshot_failed_run_targets());
                 self.reset_stale_running();
                 self.running = false;
@@ -617,10 +701,13 @@ impl App {
                     self.append_output_line(String::new());
                 }
                 self.append_output_line("Test run finished.".to_string());
-                // Scroll to the first test result so results are always visible.
-                self.output_scroll = self
-                    .first_result_line
-                    .unwrap_or_else(|| self.output_lines.len().saturating_sub(1));
+                self.output_scroll = if self.output_scope_is_selected() {
+                    0
+                } else {
+                    // Scroll to the first test result so results are always visible.
+                    self.first_result_line
+                        .unwrap_or_else(|| self.output_lines.len().saturating_sub(1))
+                };
                 self.refresh_visible();
             }
         }
@@ -765,7 +852,7 @@ impl App {
 
     /// Scroll the output panel down.
     pub fn scroll_output_down(&mut self) {
-        let max = self.output_lines.len().saturating_sub(1);
+        let max = self.displayed_output_lines().len().saturating_sub(1);
         self.output_scroll = (self.output_scroll + 10).min(max);
     }
 
@@ -849,16 +936,20 @@ impl App {
     }
 
     fn move_tree_up(&mut self, amount: usize) {
+        let previous_selection = self.selected_node_text();
         self.cursor = self.cursor.saturating_sub(amount);
+        self.refresh_selected_output_after_selection_change(previous_selection);
     }
 
     fn move_tree_down(&mut self, amount: usize) {
+        let previous_selection = self.selected_node_text();
         if !self.visible.is_empty() {
             self.cursor = self
                 .cursor
                 .saturating_add(amount)
                 .min(self.visible.len() - 1);
         }
+        self.refresh_selected_output_after_selection_change(previous_selection);
     }
 
     fn ensure_tree_cursor_visible(&mut self, area: Rect) {
@@ -883,20 +974,17 @@ impl App {
     }
 
     fn output_metrics(&self, area: Rect) -> (u16, usize, usize) {
+        let lines = self.displayed_output_lines();
         let inner = pane_inner_area(area, FocusedPane::Output);
         if inner.width == 0 || inner.height == 0 {
             return (1, 0, 0);
         }
 
-        let total_rows =
-            scroll::wrapped_row_count(self.output_lines.iter().map(String::as_str), inner.width);
+        let total_rows = scroll::wrapped_row_count(lines.iter().map(String::as_str), inner.width);
         let show_scrollbar =
             scroll::needs_scrollbar(total_rows, usize::from(inner.height)) && inner.width > 1;
         let content_area = scroll::content_area(inner, show_scrollbar);
-        let total_rows = scroll::wrapped_row_count(
-            self.output_lines.iter().map(String::as_str),
-            content_area.width,
-        );
+        let total_rows = scroll::wrapped_row_count(lines.iter().map(String::as_str), content_area.width);
         let viewport_rows = usize::from(content_area.height);
         let max_scroll_rows = scroll::max_scroll(total_rows, viewport_rows);
 
@@ -905,13 +993,14 @@ impl App {
 
     fn max_output_scroll_index(&self, area: Rect) -> usize {
         let (width, viewport_rows, max_scroll_rows) = self.output_metrics(area);
-        if self.output_lines.is_empty() || viewport_rows == 0 {
+        let lines = self.displayed_output_lines();
+        if lines.is_empty() || viewport_rows == 0 {
             return 0;
         }
 
         let mut row_offset = 0;
         let mut max_index = 0;
-        for (i, line) in self.output_lines.iter().enumerate() {
+        for (i, line) in lines.iter().enumerate() {
             if row_offset > max_scroll_rows {
                 break;
             }
@@ -1008,17 +1097,13 @@ impl App {
     }
 
     fn append_output_line(&mut self, line: String) {
-        let is_blank = line.trim().is_empty();
-        let last_blank = self
-            .output_lines
-            .last()
-            .is_some_and(|existing| existing.trim().is_empty());
-        if is_blank && last_blank {
+        if !Self::push_line(&mut self.output_lines, line) {
             return;
         }
 
-        self.output_lines.push(line);
-        self.output_scroll = self.output_lines.len().saturating_sub(1);
+        if self.output_scope == OutputScope::All {
+            self.output_scroll = self.output_lines.len().saturating_sub(1);
+        }
     }
 
     fn format_discovery_output(step: &'static str, stream: OutputStream, line: String) -> String {
@@ -1040,11 +1125,11 @@ impl App {
         self.sync_root_namespace_expansions();
         self.refresh_visible();
 
-        if let Some(selected_fqn) = selected_fqn {
+        if let Some(ref selected_fqn) = selected_fqn {
             if let Some(index) = self
                 .visible
                 .iter()
-                .position(|node| node.fqn == selected_fqn)
+                .position(|node| node.fqn == *selected_fqn)
             {
                 self.cursor = index;
             }
@@ -1067,11 +1152,11 @@ impl App {
         let selected_fqn = self.selected_node_text();
         self.refresh_visible();
 
-        if let Some(selected_fqn) = selected_fqn {
+        if let Some(ref selected_fqn) = selected_fqn {
             if let Some(index) = self
                 .visible
                 .iter()
-                .position(|node| node.fqn == selected_fqn)
+                .position(|node| node.fqn == *selected_fqn)
             {
                 self.cursor = index;
             } else {
@@ -1082,6 +1167,7 @@ impl App {
         }
 
         self.tree_scroll = self.tree_scroll.min(self.visible.len().saturating_sub(1));
+        self.refresh_selected_output_after_selection_change(selected_fqn);
     }
 
     fn sync_root_namespace_expansions(&mut self) {
@@ -1110,6 +1196,7 @@ impl App {
 
     /// Rebuild the visible node list from the tree and expanded set.
     pub fn refresh_visible(&mut self) {
+        let previous_selection = self.selected_node_text();
         let normalized_filter = self.filter_query.trim().to_lowercase();
         let failures_only = self.failures_only_mode;
         let running_targets: HashSet<String> = self
@@ -1138,12 +1225,21 @@ impl App {
             self.cursor = self.visible.len() - 1;
         }
         self.tree_scroll = self.tree_scroll.min(self.visible.len().saturating_sub(1));
+        if self.output_scope == OutputScope::Selected {
+            let selection_changed = self.selected_node_text() != previous_selection;
+            self.refresh_selected_output_lines();
+            if selection_changed {
+                self.output_scroll = 0;
+            }
+        }
     }
 
     fn select_visible_row(&mut self, row: usize) {
+        let previous_selection = self.selected_node_text();
         if row < self.visible.len() {
             self.cursor = row;
         }
+        self.refresh_selected_output_after_selection_change(previous_selection);
     }
 
     fn copy_output(&mut self) {
@@ -1165,6 +1261,30 @@ impl App {
     fn toggle_failures_only(&mut self) {
         self.failures_only_mode = !self.failures_only_mode;
         self.refresh_visible_preserving_selection();
+    }
+
+    fn toggle_output_scope(&mut self) {
+        match self.output_scope {
+            OutputScope::All => {
+                self.output_scope = OutputScope::Selected;
+                self.refresh_selected_output_lines();
+                self.output_scroll = 0;
+                self.status_message = Some(match self.selected_node_text() {
+                    Some(fqn) => format!("Showing correlated output for {fqn}"),
+                    None => "Showing selected output".to_string(),
+                });
+            }
+            OutputScope::Selected => {
+                self.output_scope = OutputScope::All;
+                self.output_scroll = if self.running {
+                    self.output_lines.len().saturating_sub(1)
+                } else {
+                    self.first_result_line
+                        .unwrap_or_else(|| self.output_lines.len().saturating_sub(1))
+                };
+                self.status_message = Some("Showing all output".to_string());
+            }
+        }
     }
 
     fn toggle_mark(&mut self) {
@@ -1256,10 +1376,12 @@ impl App {
                 self.run_target_fqns = Some(target_fqns.clone());
                 self.set_test_statuses(&target_fqns, TestStatus::Running);
                 self.refresh_visible();
+                self.clear_correlated_output_for_targets(&target_fqns);
 
                 self.output_lines.clear();
                 self.output_scroll = 0;
                 self.first_result_line = None;
+                self.failure_output_capture = None;
                 self.output_lines.push(heading);
                 self.output_lines.push(String::new());
 
@@ -1269,10 +1391,151 @@ impl App {
             }
             Err(e) => {
                 self.output_lines.clear();
+                self.failure_output_capture = None;
                 self.output_lines.push(format!("{failure_prefix}: {e}"));
                 self.output_scroll = self.output_lines.len().saturating_sub(1);
             }
         }
+    }
+
+    fn push_line(lines: &mut Vec<String>, line: String) -> bool {
+        let is_blank = line.trim().is_empty();
+        let last_blank = lines
+            .last()
+            .is_some_and(|existing| existing.trim().is_empty());
+        if is_blank && last_blank {
+            return false;
+        }
+
+        lines.push(line);
+        true
+    }
+
+    fn refresh_selected_output_lines(&mut self) {
+        self.selected_output_lines.clear();
+        if self.output_scope != OutputScope::Selected {
+            return;
+        }
+
+        let Some(selected_fqn) = self.selected_node_text() else {
+            return;
+        };
+        let target_fqns: HashSet<String> = self.run_targets_for_fqn(&selected_fqn).into_iter().collect();
+        if target_fqns.is_empty() {
+            return;
+        }
+
+        for entry in &self.attributed_output_lines {
+            if target_fqns.contains(&entry.fqn) {
+                Self::push_line(&mut self.selected_output_lines, entry.line.clone());
+            }
+        }
+
+        self.output_scroll = self
+            .output_scroll
+            .min(self.selected_output_lines.len().saturating_sub(1));
+    }
+
+    fn refresh_selected_output_after_selection_change(&mut self, previous_selection: Option<String>) {
+        if self.output_scope != OutputScope::Selected {
+            return;
+        }
+
+        if self.selected_node_text() != previous_selection {
+            self.refresh_selected_output_lines();
+            self.output_scroll = 0;
+        }
+    }
+
+    fn clear_correlated_output_for_targets(&mut self, target_fqns: &[String]) {
+        if target_fqns.is_empty() {
+            return;
+        }
+
+        let targets: HashSet<&str> = target_fqns.iter().map(String::as_str).collect();
+        self.attributed_output_lines
+            .retain(|entry| !targets.contains(entry.fqn.as_str()));
+
+        if self.output_scope == OutputScope::Selected {
+            self.refresh_selected_output_lines();
+        }
+    }
+
+    fn append_attributed_output_line(&mut self, fqn: &str, line: String) {
+        let is_duplicate_blank = line.trim().is_empty()
+            && self
+                .attributed_output_lines
+                .last()
+                .is_some_and(|existing| existing.fqn == fqn && existing.line.trim().is_empty());
+        if is_duplicate_blank {
+            return;
+        }
+
+        self.attributed_output_lines.push(AttributedOutputLine {
+            fqn: fqn.to_string(),
+            line,
+        });
+
+        if self.output_scope == OutputScope::Selected {
+            let previous_len = self.selected_output_lines.len();
+            self.refresh_selected_output_lines();
+            if self.selected_output_lines.len() > previous_len {
+                self.output_scroll = self.selected_output_lines.len().saturating_sub(1);
+            }
+        }
+    }
+
+    fn capture_failure_output(&mut self, line: String) {
+        let Some(mut capture) = self.failure_output_capture.clone() else {
+            return;
+        };
+
+        if Self::is_matching_failed_result_line(&line, &capture.fqn) {
+            return;
+        }
+
+        if Self::is_failure_detail_line(&line, capture.saw_detail) {
+            if !line.trim().is_empty() {
+                capture.saw_detail = true;
+            }
+            self.append_attributed_output_line(&capture.fqn, line);
+            self.failure_output_capture = Some(capture);
+            return;
+        }
+
+        self.failure_output_capture = None;
+    }
+
+    fn is_matching_failed_result_line(line: &str, fqn: &str) -> bool {
+        matches!(
+            output_parser::parse_line(line),
+            Some(TestEvent::TestResult {
+                fqn: parsed_fqn,
+                passed: false,
+                ..
+            }) if parsed_fqn == fqn
+        )
+    }
+
+    fn is_failure_detail_line(line: &str, saw_detail: bool) -> bool {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            return saw_detail;
+        }
+
+        trimmed.starts_with("Error Message:")
+            || trimmed.starts_with("Stack Trace:")
+            || trimmed.starts_with("Inner Stack Trace:")
+            || trimmed.starts_with("Message:")
+            || trimmed.starts_with("Expected:")
+            || trimmed.starts_with("Actual:")
+            || trimmed.starts_with("Assert.")
+            || trimmed.starts_with("Standard Output Messages:")
+            || trimmed.starts_with("Standard Error Messages:")
+            || trimmed.starts_with("at ")
+            || trimmed.starts_with("---")
+            || line.starts_with(' ')
+            || line.starts_with('\t')
     }
 
     fn rerun_failed(&mut self) {
@@ -2191,6 +2454,156 @@ mod tests {
     }
 
     #[test]
+    fn selected_output_view_filters_to_the_selected_node() {
+        let mut app = test_app();
+        app.apply_test_event(TestEvent::OutputLine("shared before".into()));
+        app.apply_test_event(TestEvent::TestResult {
+            fqn: "A.B.Test1".into(),
+            passed: true,
+            duration_ms: 1,
+        });
+        app.apply_test_event(TestEvent::TestResult {
+            fqn: "D.Test4".into(),
+            passed: false,
+            duration_ms: 7,
+        });
+        app.apply_test_event(TestEvent::OutputLine("  Failed D.Test4 [7 ms]".into()));
+        app.apply_test_event(TestEvent::OutputLine("Error Message:".into()));
+        app.apply_test_event(TestEvent::OutputLine("  boom".into()));
+        app.apply_test_event(TestEvent::OutputLine("shared after".into()));
+
+        app.handle_action(Action::ToggleOutputScope);
+
+        assert!(app.output_scope_is_selected());
+        assert_eq!(
+            app.displayed_output_lines(),
+            &["  ✓ A.B.Test1 (1ms)".to_string()]
+        );
+        assert_eq!(
+            app.output_empty_message(),
+            None,
+            "selected view should show the correlated output for root namespace A"
+        );
+    }
+
+    #[test]
+    fn selected_output_view_updates_when_tree_selection_changes() {
+        let mut app = test_app();
+        app.apply_test_event(TestEvent::TestResult {
+            fqn: "A.B.Test1".into(),
+            passed: true,
+            duration_ms: 1,
+        });
+        app.apply_test_event(TestEvent::TestResult {
+            fqn: "D.Test4".into(),
+            passed: false,
+            duration_ms: 7,
+        });
+        app.apply_test_event(TestEvent::OutputLine("  Failed D.Test4 [7 ms]".into()));
+        app.apply_test_event(TestEvent::OutputLine("Error Message:".into()));
+        app.apply_test_event(TestEvent::OutputLine("  boom".into()));
+
+        app.handle_action(Action::ToggleOutputScope);
+        assert_eq!(
+            app.displayed_output_lines(),
+            &["  ✓ A.B.Test1 (1ms)".to_string()]
+        );
+
+        app.handle_action(Action::GoBottom);
+        app.handle_action(Action::ToggleExpand);
+        app.handle_action(Action::MoveDown);
+
+        assert_eq!(app.selected_node_text().as_deref(), Some("D.Test4"));
+        assert_eq!(
+            app.displayed_output_lines(),
+            &[
+                "  ✗ D.Test4 (7ms)".to_string(),
+                "Error Message:".to_string(),
+                "  boom".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn selected_output_view_has_placeholder_for_uncorrelated_nodes() {
+        let mut app = test_app();
+        app.handle_action(Action::GoBottom);
+        app.handle_action(Action::ToggleExpand);
+        app.handle_action(Action::MoveDown);
+        assert_eq!(app.selected_node_text().as_deref(), Some("D.Test4"));
+
+        app.handle_action(Action::ToggleOutputScope);
+
+        assert!(app.displayed_output_lines().is_empty());
+        assert_eq!(
+            app.output_empty_message().as_deref(),
+            Some("No correlated output for D.Test4\nPress o to show all output")
+        );
+    }
+
+    #[test]
+    fn starting_unrelated_run_preserves_other_nodes_correlated_output() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter);
+        let area = test_area();
+
+        app.handle_action_in_area(Action::RunTests, area);
+        app.apply_test_event(TestEvent::TestResult {
+            fqn: "A.B.Test1".into(),
+            passed: true,
+            duration_ms: 1,
+        });
+        app.apply_test_event(TestEvent::Finished);
+
+        app.handle_action_in_area(Action::ToggleOutputScope, area);
+        assert_eq!(
+            app.displayed_output_lines(),
+            &["  ✓ A.B.Test1 (1ms)".to_string()]
+        );
+
+        app.handle_action_in_area(Action::GoBottom, area);
+        assert_eq!(app.selected_node_text().as_deref(), Some("D"));
+        app.handle_action_in_area(Action::RunTests, area);
+        assert!(app.displayed_output_lines().is_empty());
+
+        app.handle_action_in_area(Action::GoTop, area);
+        assert_eq!(app.selected_node_text().as_deref(), Some("A"));
+        assert_eq!(
+            app.displayed_output_lines(),
+            &["  ✓ A.B.Test1 (1ms)".to_string()]
+        );
+    }
+
+    #[test]
+    fn starting_run_clears_correlated_output_for_targeted_node() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter);
+        let area = test_area();
+
+        app.handle_action_in_area(Action::RunTests, area);
+        app.apply_test_event(TestEvent::TestResult {
+            fqn: "A.B.Test1".into(),
+            passed: true,
+            duration_ms: 1,
+        });
+        app.apply_test_event(TestEvent::Finished);
+
+        app.handle_action_in_area(Action::ToggleOutputScope, area);
+        assert_eq!(
+            app.displayed_output_lines(),
+            &["  ✓ A.B.Test1 (1ms)".to_string()]
+        );
+
+        app.handle_action_in_area(Action::RunTests, area);
+
+        assert!(app.displayed_output_lines().is_empty());
+        assert_eq!(
+            app.output_empty_message().as_deref(),
+            Some("No correlated output for A\nPress o to show all output")
+        );
+    }
+
+    #[test]
     fn open_copy_popup_sets_flag() {
         let mut app = test_app();
         assert!(!app.show_copy_popup);
@@ -2227,6 +2640,38 @@ mod tests {
         app.handle_action_in_area(Action::MoveUp, area);
 
         assert_eq!(app.output_scroll, 1);
+    }
+
+    #[test]
+    fn tree_navigation_updates_selected_output_view() {
+        let mut app = test_app();
+        let area = test_area();
+        app.apply_test_event(TestEvent::TestResult {
+            fqn: "A.B.Test1".into(),
+            passed: true,
+            duration_ms: 1,
+        });
+        app.apply_test_event(TestEvent::TestResult {
+            fqn: "D.Test4".into(),
+            passed: false,
+            duration_ms: 7,
+        });
+        app.apply_test_event(TestEvent::OutputLine("  Failed D.Test4 [7 ms]".into()));
+        app.apply_test_event(TestEvent::OutputLine("Error Message:".into()));
+
+        app.handle_action_in_area(Action::ToggleOutputScope, area);
+        assert_eq!(
+            app.displayed_output_lines(),
+            &["  ✓ A.B.Test1 (1ms)".to_string()]
+        );
+
+        app.handle_action_in_area(Action::MoveDown, area);
+
+        assert_eq!(app.selected_node_text().as_deref(), Some("D"));
+        assert_eq!(
+            app.displayed_output_lines(),
+            &["  ✗ D.Test4 (7ms)".to_string(), "Error Message:".to_string()]
+        );
     }
 
     #[test]

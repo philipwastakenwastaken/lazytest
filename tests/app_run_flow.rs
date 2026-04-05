@@ -253,6 +253,66 @@ fn copy_output_uses_the_full_current_output_buffer() {
 }
 
 #[test]
+fn copy_output_uses_the_selected_node_view_when_toggled() {
+    let starter = Rc::new(ScriptedTestRunStarter::default());
+    let clipboard = Rc::new(ScriptedClipboard::default());
+    let mut app = test_app_with_clipboard(starter.clone(), clipboard.clone());
+
+    app.handle_action(Action::ToggleExpand);
+    app.handle_action(Action::MoveDown);
+    assert_eq!(app.visible[app.cursor].fqn, "A.B");
+
+    app.handle_action(Action::RunTests);
+    starter.send(TestEvent::TestResult {
+        fqn: "A.B.Test1".to_string(),
+        passed: true,
+        duration_ms: 42,
+    });
+    starter.send(TestEvent::TestResult {
+        fqn: "A.B.Test2".to_string(),
+        passed: false,
+        duration_ms: 7,
+    });
+    starter.send(TestEvent::OutputLine("  Failed A.B.Test2 [7 ms]".to_string()));
+    starter.send(TestEvent::OutputLine("Error Message:".to_string()));
+    starter.send(TestEvent::OutputLine("  Expected true but was false".to_string()));
+    starter.send(TestEvent::OutputLine("shared line".to_string()));
+    app.poll_test_events();
+
+    app.handle_action(Action::ToggleExpand);
+    app.handle_action(Action::MoveDown);
+    app.handle_action(Action::MoveDown);
+    assert_eq!(app.visible[app.cursor].fqn, "A.B.Test2");
+
+    app.handle_action(Action::ToggleOutputScope);
+    assert_eq!(
+        app.displayed_output_lines(),
+        &[
+            "  ✗ A.B.Test2 (7ms)".to_string(),
+            "Error Message:".to_string(),
+            "  Expected true but was false".to_string(),
+        ]
+    );
+
+    app.handle_action(Action::OpenCopyPopup);
+    app.handle_popup_action(lazytest::tui::keys::PopupAction::CopyOutput);
+
+    let expected_output = [
+        "  ✗ A.B.Test2 (7ms)",
+        "Error Message:",
+        "  Expected true but was false",
+    ]
+    .join("\n");
+    let copies = clipboard.copies.borrow();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0], expected_output);
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Copied output to clipboard")
+    );
+}
+
+#[test]
 fn copy_output_failure_keeps_output_visible_and_reports_error() {
     let starter = Rc::new(ScriptedTestRunStarter::default());
     let clipboard = Rc::new(ScriptedClipboard::default());

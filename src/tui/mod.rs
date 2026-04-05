@@ -158,14 +158,17 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     // Right middle: output
     let output_style = pane_style(app.is_pane_focused(FocusedPane::Output));
+    let output_empty_message = app.output_empty_message();
     let output_block = Block::default()
         .borders(Borders::ALL)
-        .title(" Output ")
+        .title(output_title(app))
         .border_style(output_style)
         .title_style(output_style);
-    let output_widget = OutputPanelWidget::new(&app.output_lines, app.output_scroll, app.running)
-        .block(output_block)
-        .scrollbar_style(output_style);
+    let output_widget =
+        OutputPanelWidget::new(app.displayed_output_lines(), app.output_scroll, app.running)
+            .block(output_block)
+            .empty_message(output_empty_message.as_deref())
+            .scrollbar_style(output_style);
     frame.render_widget(output_widget, layout.output);
 
     // Right bottom: command log
@@ -251,6 +254,16 @@ fn tree_placeholder_message(app: &App) -> Option<String> {
         Some(format!("No tests match \"{}\"", app.filter_query()))
     } else {
         None
+    }
+}
+
+fn output_title(app: &App) -> String {
+    if let Some(selected) = app.selected_output_target_label() {
+        format!(" Output [selected: {selected}] ")
+    } else if app.output_scope_is_selected() {
+        " Output [selected] ".to_string()
+    } else {
+        " Output [all] ".to_string()
     }
 }
 
@@ -547,6 +560,28 @@ mod tests {
         app.handle_action(keys::Action::ToggleFailuresOnly);
 
         assert_eq!(tree_title(&app), " Tests [failures] ");
+    }
+
+    #[test]
+    fn output_title_defaults_to_all_output() {
+        let app = App::new(
+            crate::domain::TestNode::new(&["A.Test1".to_string()]),
+            std::path::PathBuf::from("/tmp"),
+        );
+
+        assert_eq!(output_title(&app), " Output [all] ");
+    }
+
+    #[test]
+    fn output_title_shows_selected_scope_target() {
+        let mut app = App::new(
+            crate::domain::TestNode::new(&["A.Test1".to_string()]),
+            std::path::PathBuf::from("/tmp"),
+        );
+
+        app.handle_action(keys::Action::ToggleOutputScope);
+
+        assert_eq!(output_title(&app), " Output [selected: A] ");
     }
 
     #[test]

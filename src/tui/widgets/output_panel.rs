@@ -21,6 +21,8 @@ pub struct OutputPanelWidget<'a> {
     pub running: bool,
     /// Block decoration.
     pub block: Option<Block<'a>>,
+    /// Placeholder text shown when there are no lines for the current output view.
+    pub empty_message: Option<&'a str>,
     /// Style applied to the scrollbar.
     pub scrollbar_style: Style,
 }
@@ -33,6 +35,7 @@ impl<'a> OutputPanelWidget<'a> {
             scroll,
             running,
             block: None,
+            empty_message: None,
             scrollbar_style: Style::default(),
         }
     }
@@ -40,6 +43,12 @@ impl<'a> OutputPanelWidget<'a> {
     /// Set the block decoration.
     pub fn block(mut self, block: Block<'a>) -> Self {
         self.block = Some(block);
+        self
+    }
+
+    /// Set placeholder text to show when there are no lines.
+    pub fn empty_message(mut self, message: Option<&'a str>) -> Self {
+        self.empty_message = message;
         self
     }
 
@@ -61,6 +70,20 @@ impl Widget for OutputPanelWidget<'_> {
         };
 
         if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+
+        if self.lines.is_empty() {
+            if let Some(message) = self.empty_message {
+                Paragraph::new(message)
+                    .style(
+                        Style::default()
+                            .fg(Color::DarkGray)
+                            .add_modifier(Modifier::ITALIC),
+                    )
+                    .wrap(Wrap { trim: true })
+                    .render(inner, buf);
+            }
             return;
         }
 
@@ -168,6 +191,31 @@ mod tests {
                 frame.render_widget(widget, area);
             })
             .unwrap();
+    }
+
+    #[test]
+    fn renders_empty_message_when_view_has_no_lines() {
+        let backend = TestBackend::new(40, 6);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let lines: Vec<String> = vec![];
+
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let widget = OutputPanelWidget::new(&lines, 0, false)
+                    .block(Block::default().borders(Borders::ALL).title("Output"))
+                    .empty_message(Some("No correlated output"));
+                frame.render_widget(widget, area);
+            })
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let rendered = (0..6)
+            .map(|y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(rendered.contains("No correlated output"));
     }
 
     #[test]
