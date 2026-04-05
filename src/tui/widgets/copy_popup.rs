@@ -1,27 +1,14 @@
 //! Floating copy-menu popup widget.
 
-use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget};
 
 use crate::tui::FOCUS_COLOR;
+use ratatui::layout::Rect;
 
 /// A centered floating popup that shows copy options.
 pub struct CopyPopupWidget;
-
-impl CopyPopupWidget {
-    /// Compute a centered [`Rect`] inside `area` with the given fixed size.
-    pub fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
-        let vertical = Layout::vertical([Constraint::Length(height)])
-            .flex(Flex::Center)
-            .split(area);
-        let horizontal = Layout::horizontal([Constraint::Length(width)])
-            .flex(Flex::Center)
-            .split(vertical[0]);
-        horizontal[0]
-    }
-}
 
 impl Widget for CopyPopupWidget {
     fn render(self, area: Rect, buf: &mut ratatui::buffer::Buffer) {

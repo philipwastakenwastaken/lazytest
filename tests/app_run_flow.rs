@@ -231,7 +231,7 @@ fn copy_output_uses_the_full_current_output_buffer() {
     app.poll_test_events();
 
     app.handle_action(Action::OpenCopyPopup);
-    assert!(app.show_copy_popup);
+    assert!(app.is_copy_popup_open());
     app.handle_popup_action(lazytest::tui::keys::PopupAction::CopyOutput);
 
     let expected_output = [
@@ -273,9 +273,13 @@ fn copy_output_uses_the_selected_node_view_when_toggled() {
         passed: false,
         duration_ms: 7,
     });
-    starter.send(TestEvent::OutputLine("  Failed A.B.Test2 [7 ms]".to_string()));
+    starter.send(TestEvent::OutputLine(
+        "  Failed A.B.Test2 [7 ms]".to_string(),
+    ));
     starter.send(TestEvent::OutputLine("Error Message:".to_string()));
-    starter.send(TestEvent::OutputLine("  Expected true but was false".to_string()));
+    starter.send(TestEvent::OutputLine(
+        "  Expected true but was false".to_string(),
+    ));
     starter.send(TestEvent::OutputLine("shared line".to_string()));
     app.poll_test_events();
 

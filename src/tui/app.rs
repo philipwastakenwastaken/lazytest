@@ -21,7 +21,7 @@ use crate::runner::launcher::DotnetLauncher;
 use crate::runner::output_parser;
 use crate::runner::{self, TestRunHandle};
 use crate::tui::clipboard::{Clipboard, SystemClipboard};
-use crate::tui::keys::{Action, PopupAction};
+use crate::tui::keys::{Action, HelpPopupAction, PopupAction};
 use crate::tui::widgets::scroll;
 use crate::tui::{pane_at_position, pane_inner_area, tree_row_at_position};
 
@@ -88,6 +88,12 @@ enum OutputScope {
     Selected,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveModal {
+    Copy,
+    Help,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AttributedOutputLine {
     fqn: String,
@@ -146,8 +152,8 @@ pub struct App {
     pub command_log_follow_tail: bool,
     /// The currently focused main pane.
     pub focused_pane: FocusedPane,
-    /// Whether the copy popup is currently visible.
-    pub show_copy_popup: bool,
+    /// The currently active modal overlay.
+    active_modal: Option<ActiveModal>,
     /// The active test-name filter query.
     filter_query: String,
     /// Whether the footer is currently editing the filter query.
@@ -253,7 +259,7 @@ impl App {
             command_log_scroll: 0,
             command_log_follow_tail: true,
             focused_pane: FocusedPane::Tree,
-            show_copy_popup: false,
+            active_modal: None,
             filter_query: String::new(),
             filter_editing: false,
             failures_only_mode: false,
@@ -320,6 +326,7 @@ impl App {
             Action::ToggleOutputScope => self.toggle_output_scope(),
             Action::RerunFailed => self.rerun_failed(),
             Action::OpenCopyPopup => self.open_copy_popup(),
+            Action::OpenHelpPopup => self.open_help_popup(),
             Action::GoTop => self.go_top_action(area),
             Action::GoBottom => self.go_bottom_action(area),
             Action::PageUp => self.page_up(area),
@@ -351,6 +358,21 @@ impl App {
     /// Return whether the filter bar is actively editing text.
     pub fn is_filter_editing(&self) -> bool {
         self.filter_editing
+    }
+
+    /// Return whether any modal overlay is currently open.
+    pub fn has_active_modal(&self) -> bool {
+        self.active_modal.is_some()
+    }
+
+    /// Return whether the copy popup is currently open.
+    pub fn is_copy_popup_open(&self) -> bool {
+        self.active_modal == Some(ActiveModal::Copy)
+    }
+
+    /// Return whether the help popup is currently open.
+    pub fn is_help_popup_open(&self) -> bool {
+        self.active_modal == Some(ActiveModal::Help)
     }
 
     /// Return the current test filter query.
@@ -449,6 +471,30 @@ impl App {
         }
     }
 
+    /// Handle a key while a modal popup is open, returning whether it was consumed.
+    pub fn handle_modal_key(&mut self, key: KeyEvent) -> bool {
+        if matches!(crate::tui::keys::action_from_key(key), Some(Action::Quit)) {
+            return false;
+        }
+
+        match self.active_modal {
+            Some(ActiveModal::Copy) => {
+                self.handle_popup_action(crate::tui::keys::popup_action_from_key(key));
+                true
+            }
+            Some(ActiveModal::Help) => {
+                if matches!(
+                    crate::tui::keys::help_popup_action_from_key(key),
+                    Some(HelpPopupAction::Dismiss)
+                ) {
+                    self.close_modal();
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Advance any lightweight UI animations.
     pub fn tick(&mut self) {
         if self.discovery_in_progress {
@@ -503,7 +549,7 @@ impl App {
 
     /// Handle a mouse event in the terminal.
     pub fn handle_mouse(&mut self, mouse: MouseEvent, area: Rect) {
-        if self.show_copy_popup {
+        if self.has_active_modal() {
             return;
         }
 
@@ -858,7 +904,11 @@ impl App {
 
     /// Returns whether the given pane should display the active focus styling.
     pub fn is_pane_focused(&self, pane: FocusedPane) -> bool {
-        !self.show_copy_popup && self.focused_pane == pane
+        !self.has_active_modal() && self.focused_pane == pane
+    }
+
+    fn close_modal(&mut self) {
+        self.active_modal = None;
     }
 
     fn focus_prev(&mut self) {
@@ -984,7 +1034,8 @@ impl App {
         let show_scrollbar =
             scroll::needs_scrollbar(total_rows, usize::from(inner.height)) && inner.width > 1;
         let content_area = scroll::content_area(inner, show_scrollbar);
-        let total_rows = scroll::wrapped_row_count(lines.iter().map(String::as_str), content_area.width);
+        let total_rows =
+            scroll::wrapped_row_count(lines.iter().map(String::as_str), content_area.width);
         let viewport_rows = usize::from(content_area.height);
         let max_scroll_rows = scroll::max_scroll(total_rows, viewport_rows);
 
@@ -1255,7 +1306,11 @@ impl App {
     }
 
     fn open_copy_popup(&mut self) {
-        self.show_copy_popup = true;
+        self.active_modal = Some(ActiveModal::Copy);
+    }
+
+    fn open_help_popup(&mut self) {
+        self.active_modal = Some(ActiveModal::Help);
     }
 
     fn toggle_failures_only(&mut self) {
@@ -1316,7 +1371,7 @@ impl App {
 
     /// Handle a key press inside the copy popup.
     pub fn handle_popup_action(&mut self, action: PopupAction) {
-        self.show_copy_popup = false;
+        self.close_modal();
         match action {
             PopupAction::CopyOutput => self.copy_output(),
             PopupAction::CopySelectedNode => self.copy_selected_node(),
@@ -1420,7 +1475,10 @@ impl App {
         let Some(selected_fqn) = self.selected_node_text() else {
             return;
         };
-        let target_fqns: HashSet<String> = self.run_targets_for_fqn(&selected_fqn).into_iter().collect();
+        let target_fqns: HashSet<String> = self
+            .run_targets_for_fqn(&selected_fqn)
+            .into_iter()
+            .collect();
         if target_fqns.is_empty() {
             return;
         }
@@ -1436,7 +1494,10 @@ impl App {
             .min(self.selected_output_lines.len().saturating_sub(1));
     }
 
-    fn refresh_selected_output_after_selection_change(&mut self, previous_selection: Option<String>) {
+    fn refresh_selected_output_after_selection_change(
+        &mut self,
+        previous_selection: Option<String>,
+    ) {
         if self.output_scope != OutputScope::Selected {
             return;
         }
@@ -2373,7 +2434,7 @@ mod tests {
         let mut app = test_app();
         let area = test_area();
         let click = left_click_for_row(area, 1, app.visible.len());
-        app.show_copy_popup = true;
+        app.handle_action_in_area(Action::OpenCopyPopup, area);
 
         app.handle_mouse(click, area);
 
@@ -2604,11 +2665,19 @@ mod tests {
     }
 
     #[test]
-    fn open_copy_popup_sets_flag() {
+    fn open_copy_popup_sets_modal() {
         let mut app = test_app();
-        assert!(!app.show_copy_popup);
+        assert!(!app.is_copy_popup_open());
         app.handle_action_in_area(Action::OpenCopyPopup, test_area());
-        assert!(app.show_copy_popup);
+        assert!(app.is_copy_popup_open());
+    }
+
+    #[test]
+    fn open_help_popup_sets_modal() {
+        let mut app = test_app();
+        assert!(!app.is_help_popup_open());
+        app.handle_action_in_area(Action::OpenHelpPopup, test_area());
+        assert!(app.is_help_popup_open());
     }
 
     #[test]
@@ -2670,7 +2739,10 @@ mod tests {
         assert_eq!(app.selected_node_text().as_deref(), Some("D"));
         assert_eq!(
             app.displayed_output_lines(),
-            &["  ✗ D.Test4 (7ms)".to_string(), "Error Message:".to_string()]
+            &[
+                "  ✗ D.Test4 (7ms)".to_string(),
+                "Error Message:".to_string()
+            ]
         );
     }
 
@@ -2738,7 +2810,7 @@ mod tests {
     fn popup_suppresses_visible_pane_focus() {
         let mut app = test_app();
         app.focused_pane = FocusedPane::Output;
-        app.show_copy_popup = true;
+        app.handle_action_in_area(Action::OpenCopyPopup, test_area());
 
         assert!(!app.is_pane_focused(FocusedPane::Tree));
         assert!(!app.is_pane_focused(FocusedPane::Output));
@@ -2748,9 +2820,27 @@ mod tests {
     #[test]
     fn popup_dismiss_closes_popup() {
         let mut app = test_app();
-        app.show_copy_popup = true;
+        app.handle_action_in_area(Action::OpenCopyPopup, test_area());
         app.handle_popup_action(PopupAction::Dismiss);
-        assert!(!app.show_copy_popup);
+        assert!(!app.has_active_modal());
+    }
+
+    #[test]
+    fn help_popup_dismiss_closes_popup() {
+        let mut app = test_app();
+        app.handle_action_in_area(Action::OpenHelpPopup, test_area());
+
+        assert!(app.handle_modal_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        assert!(!app.has_active_modal());
+    }
+
+    #[test]
+    fn modal_key_handling_allows_global_quit() {
+        let mut app = test_app();
+        app.handle_action_in_area(Action::OpenHelpPopup, test_area());
+
+        assert!(!app.handle_modal_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL,)));
+        assert!(app.is_help_popup_open());
     }
 
     #[test]
@@ -2758,11 +2848,11 @@ mod tests {
         let clipboard = Rc::new(RecordingClipboard::default());
         let mut app = test_app_with_clipboard(clipboard.clone());
         app.output_lines = vec!["first line".to_string(), "second line".to_string()];
-        app.show_copy_popup = true;
+        app.handle_action_in_area(Action::OpenCopyPopup, test_area());
 
         app.handle_popup_action(PopupAction::CopyOutput);
 
-        assert!(!app.show_copy_popup);
+        assert!(!app.has_active_modal());
         let copies = clipboard.copies.borrow();
         assert_eq!(copies.len(), 1);
         assert_eq!(copies[0], "first line\nsecond line");
@@ -2804,11 +2894,11 @@ mod tests {
         let clipboard = Rc::new(RecordingClipboard::default());
         let mut app = test_app_with_clipboard(clipboard.clone());
         // cursor is at 0, which is the first visible node ("A")
-        app.show_copy_popup = true;
+        app.handle_action_in_area(Action::OpenCopyPopup, test_area());
 
         app.handle_popup_action(PopupAction::CopySelectedNode);
 
-        assert!(!app.show_copy_popup);
+        assert!(!app.has_active_modal());
         let copies = clipboard.copies.borrow();
         assert_eq!(copies.len(), 1);
         assert_eq!(copies[0], "A");

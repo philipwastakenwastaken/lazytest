@@ -19,7 +19,9 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use self::app::{App, FocusedPane};
 use self::widgets::command_log::CommandLogWidget;
 use self::widgets::copy_popup::CopyPopupWidget;
+use self::widgets::help_popup::HelpPopupWidget;
 use self::widgets::output_panel::OutputPanelWidget;
+use self::widgets::popup::centered_rect;
 use self::widgets::summary_panel::SummaryPanelWidget;
 use self::widgets::test_tree::TestTreeWidget;
 
@@ -193,9 +195,12 @@ pub fn draw(frame: &mut Frame, app: &App) {
     frame.render_widget(status_bar, layout.status);
 
     // Copy popup overlay
-    if app.show_copy_popup {
-        let popup_area = CopyPopupWidget::centered_rect(frame.area(), 30, 7);
+    if app.is_copy_popup_open() {
+        let popup_area = centered_rect(frame.area(), 30, 7);
         frame.render_widget(CopyPopupWidget, popup_area);
+    } else if app.is_help_popup_open() {
+        let popup_area = help_popup_area(frame.area());
+        frame.render_widget(HelpPopupWidget::new(keys::help_sections()), popup_area);
     }
 }
 
@@ -267,6 +272,12 @@ fn output_title(app: &App) -> String {
     }
 }
 
+fn help_popup_area(area: Rect) -> Rect {
+    let width = area.width.saturating_sub(4).clamp(36, 84);
+    let height = area.height.saturating_sub(4).clamp(14, 26);
+    centered_rect(area, width, height)
+}
+
 fn footer_text(width: u16, app: &App) -> String {
     if app.is_filter_visible() {
         filter_bar_text(width, app.filter_query(), app.is_filter_editing())
@@ -323,7 +334,7 @@ fn status_bar_text(width: u16, status_message: Option<&str>, marked_count: usize
     ];
 
     if let Some(message) = status_message {
-        for help in help_variants {
+        for help in &help_variants {
             let candidate = format!("{message}{STATUS_BAR_SEPARATOR}{help}");
             if fits_width(&candidate, max_width) {
                 return candidate;
@@ -334,11 +345,11 @@ fn status_bar_text(width: u16, status_message: Option<&str>, marked_count: usize
     }
 
     let mark_summary = (marked_count > 0).then(|| format!("Marked: {marked_count}"));
-    for help in help_variants {
+    for help in &help_variants {
         let candidate = if let Some(mark_summary) = &mark_summary {
             format!("{mark_summary}{STATUS_BAR_SEPARATOR}{help}")
         } else {
-            help.to_string()
+            help.clone()
         };
         if fits_width(&candidate, max_width) {
             return candidate;
@@ -349,7 +360,7 @@ fn status_bar_text(width: u16, status_message: Option<&str>, marked_count: usize
         return truncate_text(&mark_summary, max_width);
     }
 
-    truncate_text(keys::minimal_help_text(), max_width)
+    truncate_text(&keys::minimal_help_text(), max_width)
 }
 
 fn fits_width(text: &str, max_width: usize) -> bool {

@@ -36,6 +36,8 @@ pub enum Action {
     Rediscover,
     /// Open the copy popup menu.
     OpenCopyPopup,
+    /// Open the full keybindings help popup.
+    OpenHelpPopup,
     /// Jump to the top of the tree.
     GoTop,
     /// Jump to the bottom of the tree.
@@ -58,6 +60,241 @@ pub enum PopupAction {
     /// Dismiss the popup without copying.
     Dismiss,
 }
+
+/// Actions available inside the help popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpPopupAction {
+    /// Dismiss the popup.
+    Dismiss,
+}
+
+/// A single keybinding/help row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HelpEntry {
+    /// Short action label.
+    pub action: &'static str,
+    /// Keys that trigger the action.
+    pub keys: &'static str,
+}
+
+/// A grouped section of keybindings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HelpSection {
+    /// Section heading.
+    pub title: &'static str,
+    /// Rows in this section.
+    pub entries: &'static [HelpEntry],
+}
+
+const HELP_GENERAL: &[HelpEntry] = &[
+    HelpEntry {
+        action: "Show help",
+        keys: "?",
+    },
+    HelpEntry {
+        action: "Quit",
+        keys: "q / Ctrl+C",
+    },
+];
+
+const HELP_NAVIGATION: &[HelpEntry] = &[
+    HelpEntry {
+        action: "Move selection",
+        keys: "j/k/↑/↓",
+    },
+    HelpEntry {
+        action: "Focus pane",
+        keys: "h/l/←/→",
+    },
+    HelpEntry {
+        action: "Scroll pane",
+        keys: "Ctrl+Y / Ctrl+E",
+    },
+    HelpEntry {
+        action: "Page up/down",
+        keys: "PageUp / PageDown",
+    },
+    HelpEntry {
+        action: "Go top/bottom",
+        keys: "g / G",
+    },
+];
+
+const HELP_TREE: &[HelpEntry] = &[
+    HelpEntry {
+        action: "Toggle namespace",
+        keys: "Space",
+    },
+    HelpEntry {
+        action: "Parent namespace",
+        keys: "Backspace",
+    },
+    HelpEntry {
+        action: "Select/focus row",
+        keys: "Left click",
+    },
+    HelpEntry {
+        action: "Wheel-scroll pane",
+        keys: "Mouse wheel",
+    },
+];
+
+const HELP_RUNS: &[HelpEntry] = &[
+    HelpEntry {
+        action: "Run selected",
+        keys: "Enter",
+    },
+    HelpEntry {
+        action: "Mark row",
+        keys: "m",
+    },
+    HelpEntry {
+        action: "Run marked",
+        keys: "M",
+    },
+    HelpEntry {
+        action: "Failures-only",
+        keys: "f",
+    },
+    HelpEntry {
+        action: "Rerun failed",
+        keys: "R",
+    },
+    HelpEntry {
+        action: "Re-discover",
+        keys: "r",
+    },
+];
+
+const HELP_OUTPUT: &[HelpEntry] = &[
+    HelpEntry {
+        action: "Output scope",
+        keys: "o",
+    },
+    HelpEntry {
+        action: "Open copy menu",
+        keys: "y",
+    },
+    HelpEntry {
+        action: "Copy output",
+        keys: "o (in copy menu)",
+    },
+    HelpEntry {
+        action: "Copy selected",
+        keys: "t (in copy menu)",
+    },
+];
+
+const HELP_FILTER: &[HelpEntry] = &[
+    HelpEntry {
+        action: "Open filter",
+        keys: "/",
+    },
+    HelpEntry {
+        action: "Apply filter",
+        keys: "Enter",
+    },
+    HelpEntry {
+        action: "Clear filter",
+        keys: "Esc",
+    },
+];
+
+const HELP_SECTIONS: &[HelpSection] = &[
+    HelpSection {
+        title: "General",
+        entries: HELP_GENERAL,
+    },
+    HelpSection {
+        title: "Navigation",
+        entries: HELP_NAVIGATION,
+    },
+    HelpSection {
+        title: "Tree",
+        entries: HELP_TREE,
+    },
+    HelpSection {
+        title: "Runs",
+        entries: HELP_RUNS,
+    },
+    HelpSection {
+        title: "Output & Copy",
+        entries: HELP_OUTPUT,
+    },
+    HelpSection {
+        title: "Filter",
+        entries: HELP_FILTER,
+    },
+];
+
+const FOOTER_HELP_WIDE: &[HelpEntry] = &[
+    HelpEntry {
+        action: "Help",
+        keys: "?",
+    },
+    HelpEntry {
+        action: "Navigate",
+        keys: "j/k h/l",
+    },
+    HelpEntry {
+        action: "Scroll",
+        keys: "Ctrl+Y/Ctrl+E",
+    },
+    HelpEntry {
+        action: "Run",
+        keys: "Enter / M",
+    },
+    HelpEntry {
+        action: "Filter",
+        keys: "/",
+    },
+    HelpEntry {
+        action: "Copy",
+        keys: "y",
+    },
+    HelpEntry {
+        action: "Quit",
+        keys: "q",
+    },
+];
+
+const FOOTER_HELP_COMPACT: &[HelpEntry] = &[
+    HelpEntry {
+        action: "Help",
+        keys: "?",
+    },
+    HelpEntry {
+        action: "Navigate",
+        keys: "j/k h/l",
+    },
+    HelpEntry {
+        action: "Run",
+        keys: "Enter / M",
+    },
+    HelpEntry {
+        action: "Filter",
+        keys: "/",
+    },
+    HelpEntry {
+        action: "Quit",
+        keys: "q",
+    },
+];
+
+const FOOTER_HELP_MINIMAL: &[HelpEntry] = &[
+    HelpEntry {
+        action: "Help",
+        keys: "?",
+    },
+    HelpEntry {
+        action: "Run",
+        keys: "Enter",
+    },
+    HelpEntry {
+        action: "Quit",
+        keys: "q",
+    },
+];
 
 /// Map a crossterm [`KeyEvent`] to an [`Action`], if any.
 pub fn action_from_key(key: KeyEvent) -> Option<Action> {
@@ -90,6 +327,7 @@ pub fn action_from_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('R') => Some(Action::RerunFailed),
         KeyCode::Char('r') => Some(Action::Rediscover),
         KeyCode::Char('y') => Some(Action::OpenCopyPopup),
+        KeyCode::Char('?') => Some(Action::OpenHelpPopup),
         KeyCode::Char('g') => Some(Action::GoTop),
         KeyCode::Char('G') => Some(Action::GoBottom),
         KeyCode::PageUp => Some(Action::PageUp),
@@ -109,19 +347,40 @@ pub fn popup_action_from_key(key: KeyEvent) -> PopupAction {
     }
 }
 
-/// Full-length help text for wide status bars.
-pub fn help_text() -> &'static str {
-    "Filter: / | Mark: m | Run marked: M | Failures: f | Output: o | Rerun: R | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
+/// Map a crossterm [`KeyEvent`] to a [`HelpPopupAction`] inside the help popup.
+pub fn help_popup_action_from_key(key: KeyEvent) -> Option<HelpPopupAction> {
+    match key.code {
+        KeyCode::Esc => Some(HelpPopupAction::Dismiss),
+        _ => None,
+    }
 }
 
-/// Medium-length help text for narrower status bars.
-pub fn compact_help_text() -> &'static str {
-    "Filter: / | Mark: m | Run marked: M | Failures: f | Output: o | Rerun: R | Focus: h/l | Move: j/k | Run: Enter | Quit: q"
+/// Return the grouped keybindings reference used by the help popup.
+pub fn help_sections() -> &'static [HelpSection] {
+    HELP_SECTIONS
 }
 
-/// Minimal help text for very narrow status bars.
-pub fn minimal_help_text() -> &'static str {
-    "Mark: m | Run marked: M | Quit: q"
+fn join_help_entries(entries: &[HelpEntry]) -> String {
+    entries
+        .iter()
+        .map(|entry| format!("{}: {}", entry.action, entry.keys))
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// Full-length footer help for wide status bars.
+pub fn help_text() -> String {
+    join_help_entries(FOOTER_HELP_WIDE)
+}
+
+/// Medium-length footer help for narrower status bars.
+pub fn compact_help_text() -> String {
+    join_help_entries(FOOTER_HELP_COMPACT)
+}
+
+/// Minimal footer help for very narrow status bars.
+pub fn minimal_help_text() -> String {
+    join_help_entries(FOOTER_HELP_MINIMAL)
 }
 
 #[cfg(test)]
@@ -225,6 +484,10 @@ mod tests {
             action_from_key(key(KeyCode::Char('y'))),
             Some(Action::OpenCopyPopup)
         );
+        assert_eq!(
+            action_from_key(key(KeyCode::Char('?'))),
+            Some(Action::OpenHelpPopup)
+        );
     }
 
     #[test]
@@ -257,10 +520,10 @@ mod tests {
     }
 
     #[test]
-    fn help_text_uses_action_keybind_format() {
+    fn help_text_is_broad_footer_summary() {
         assert_eq!(
             help_text(),
-            "Filter: / | Mark: m | Run marked: M | Failures: f | Output: o | Rerun: R | Focus: h/l | Move: j/k | Scroll: Ctrl+Y/Ctrl+E | Expand: Space | Copy: y | Run: Enter | Quit: q"
+            "Help: ? | Navigate: j/k h/l | Scroll: Ctrl+Y/Ctrl+E | Run: Enter / M | Filter: / | Copy: y | Quit: q"
         );
     }
 
@@ -269,14 +532,25 @@ mod tests {
         assert!(compact_help_text().len() < help_text().len());
         assert_eq!(
             compact_help_text(),
-            "Filter: / | Mark: m | Run marked: M | Failures: f | Output: o | Rerun: R | Focus: h/l | Move: j/k | Run: Enter | Quit: q"
+            "Help: ? | Navigate: j/k h/l | Run: Enter / M | Filter: / | Quit: q"
         );
     }
 
     #[test]
     fn minimal_help_text_is_shortest() {
         assert!(minimal_help_text().len() < compact_help_text().len());
-        assert_eq!(minimal_help_text(), "Mark: m | Run marked: M | Quit: q");
+        assert_eq!(minimal_help_text(), "Help: ? | Run: Enter | Quit: q");
+    }
+
+    #[test]
+    fn help_sections_include_help_opener() {
+        let sections = help_sections();
+        assert!(
+            sections
+                .iter()
+                .flat_map(|section| section.entries.iter())
+                .any(|entry| entry.action == "Show help" && entry.keys == "?")
+        );
     }
 
     #[test]
@@ -309,5 +583,19 @@ mod tests {
             popup_action_from_key(key(KeyCode::Char('x'))),
             PopupAction::Dismiss
         );
+    }
+
+    #[test]
+    fn help_popup_dismiss_on_esc() {
+        assert_eq!(
+            help_popup_action_from_key(key(KeyCode::Esc)),
+            Some(HelpPopupAction::Dismiss)
+        );
+    }
+
+    #[test]
+    fn help_popup_ignores_other_keys() {
+        assert_eq!(help_popup_action_from_key(key(KeyCode::Char('x'))), None);
+        assert_eq!(help_popup_action_from_key(key(KeyCode::Char('?'))), None);
     }
 }

@@ -48,9 +48,7 @@ fn main() -> Result<()> {
 
         match event_handler.next() {
             Ok(AppEvent::Key(key)) => {
-                if app.show_copy_popup {
-                    let popup_action = keys::popup_action_from_key(key);
-                    app.handle_popup_action(popup_action);
+                if app.handle_modal_key(key) {
                 } else if app.handle_filter_key(key) {
                 } else if let Some(action) = keys::action_from_key(key) {
                     let terminal_area = terminal.size()?.into();

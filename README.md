@@ -12,6 +12,7 @@ A terminal user interface (TUI) for discovering and running C# (.NET) tests — 
 - **Live filtering** — press `/` to narrow tests as you type
 - **Multi-select runs** — mark unrelated tests or namespaces and run them together
 - **Failure workflow** — toggle a failures-only tree view and rerun the last failed tests
+- **Full help popup** — press `?` for a grouped in-app keybindings reference
 - **Run overview band** — persistent passed/failed/running/not-run counts stay visible near the output
 - **Clipboard copy** — yank the current output view to the system clipboard
 - **Scrollable panes** — tree, output, and command log all support keyboard and mouse-wheel scrolling
@@ -93,6 +94,7 @@ The app will:
 | `j` / `k` / `↑` / `↓` | Move within the focused pane |
 | `Ctrl+Y` / `Ctrl+E` | Scroll the focused pane up/down |
 | Mouse wheel | Scroll the hovered pane |
+| `?` | Open the full keybindings popup |
 | `Enter` | Run tests for selected node |
 | `m` | Mark or unmark the current row |
 | `M` | Run all marked rows together |
@@ -112,6 +114,8 @@ The app will:
 | `G` | Go to bottom |
 | `r` | Re-discover tests |
 | `PageUp` / `PageDown` | Scroll the focused pane by a page |
+
+The footer now stays concise and points to `Help: ?`, while the popup shows the full grouped reference.
 
 ## Architecture
 
