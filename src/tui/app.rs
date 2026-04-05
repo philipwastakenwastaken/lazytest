@@ -635,7 +635,7 @@ impl App {
             return;
         }
 
-        if self.running {
+        if self.block_if_running() {
             return;
         }
 
@@ -1599,6 +1599,15 @@ impl App {
             || line.starts_with('\t')
     }
 
+    fn block_if_running(&mut self) -> bool {
+        if self.running {
+            self.status_message = Some("Wait for the current test run to finish".to_string());
+            true
+        } else {
+            false
+        }
+    }
+
     fn rerun_failed(&mut self) {
         if !self.tests_ready {
             self.status_message = Some(if self.discovery_in_progress {
@@ -1609,7 +1618,7 @@ impl App {
             return;
         }
 
-        if self.running {
+        if self.block_if_running() {
             return;
         }
 
@@ -1647,7 +1656,7 @@ impl App {
             return;
         }
 
-        if self.running {
+        if self.block_if_running() {
             return;
         }
 
@@ -1983,6 +1992,21 @@ mod tests {
     }
 
     #[test]
+    fn run_selected_shows_notice_when_run_is_already_in_progress() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter.clone());
+        app.running = true;
+
+        app.run_selected();
+
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Wait for the current test run to finish")
+        );
+        assert!(starter.filters().is_empty());
+    }
+
+    #[test]
     fn failed_discovery_keeps_tests_blocked() {
         let mut app = test_app();
 
@@ -2024,6 +2048,22 @@ mod tests {
         assert_eq!(
             app.status_message.as_deref(),
             Some("No marked items to run")
+        );
+        assert!(starter.filters().is_empty());
+    }
+
+    #[test]
+    fn run_marked_shows_notice_when_run_is_already_in_progress() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter.clone());
+        app.running = true;
+        app.marked_fqns.insert("A".to_string());
+
+        app.handle_action(Action::RunMarked);
+
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Wait for the current test run to finish")
         );
         assert!(starter.filters().is_empty());
     }
@@ -2217,6 +2257,22 @@ mod tests {
         assert_eq!(
             app.status_message.as_deref(),
             Some("No completed run to rerun failures from")
+        );
+        assert!(starter.filters().is_empty());
+    }
+
+    #[test]
+    fn rerun_failed_shows_notice_when_run_is_already_in_progress() {
+        let starter = Rc::new(RecordingTestRunStarter::default());
+        let mut app = test_app_with_run_starter(starter.clone());
+        app.running = true;
+        app.last_run_failed_tests = Some(vec!["A.B.Test1".to_string()]);
+
+        app.handle_action(Action::RerunFailed);
+
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Wait for the current test run to finish")
         );
         assert!(starter.filters().is_empty());
     }
