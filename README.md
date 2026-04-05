@@ -49,6 +49,26 @@ cargo build --release
 ./target/release/lazytest
 ```
 
+### Nix flake
+
+This repository exports `packages.default`, so another flake can point at it directly:
+
+```nix
+inputs.lazytest.url = "github:<owner>/lazytest";
+
+# later:
+lazytest.packages.${system}.default
+```
+
+You can also build the package locally from this repository:
+
+```bash
+nix build .#default
+./result/bin/lazytest
+```
+
+`lazytest` still expects `dotnet` to be available in `PATH` at runtime. The Nix package builds the binary, but it does not bundle a .NET SDK.
+
 ## Usage
 
 Navigate to a directory containing a `.sln` or `.csproj` file and run:
